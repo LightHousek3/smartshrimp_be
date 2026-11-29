@@ -244,7 +244,7 @@ const productionReadiness = async (
     tx,
     seasonId,
     at,
-    { ignoreHoldIds = [], calculate = false } = {},
+    { holds, ignoreHoldIds = [], calculate = false } = {},
 ) => {
     /**
      * Return a resume restriction with a reason code and both recovery options disabled by default.
@@ -256,8 +256,8 @@ const productionReadiness = async (
         message,
         ...extra,
     });
-    const holds = await activeHolds(tx, seasonId);
-    if (holds.some((row) => !ignoreHoldIds.includes(row.id)))
+    const currentHolds = holds ?? (await activeHolds(tx, seasonId));
+    if (currentHolds.some((row) => !ignoreHoldIds.includes(row.id)))
         return fail('INDEPENDENT_HOLD', messages.TREATMENT_PROTOCOL.CARE_INDEPENDENT_HOLD);
     const running = await tx.protocol.findFirst({
         where: { seasonId, protocolType: 'TREATMENT', status: 'ACTIVE' },
@@ -396,8 +396,11 @@ const productionReadiness = async (
 
 /** Activate the eligible production version only after all suspension and treatment guards pass. */
 const resumeProduction = async (tx, seasonId, at) => {
-    if (await productionBlocked(tx, seasonId, at)) return;
-    if (await tx.protocol.count({ where: { seasonId, status: 'ACTIVE' } })) return;
+    const running = await tx.protocol.findFirst({
+        where: { seasonId, protocolType: 'PRODUCTION', status: 'ACTIVE' },
+        select: { id: true },
+    });
+    if (running) return;
     const readiness = await productionReadiness(tx, seasonId, at);
     if (!readiness.canResume) return readiness;
     const { protocol } = readiness;

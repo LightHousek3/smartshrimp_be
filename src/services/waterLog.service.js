@@ -10,7 +10,6 @@ const {
     THRESHOLD_FIELD_MAP,
     WATER_METRIC_DEFINITIONS,
     WATER_METRICS_POLICY_VERSION,
-    WATER_RECORDED_AT_FUTURE_TOLERANCE_SECONDS,
     WATER_NOTE_MAX_LENGTH,
 } = require('../constants');
 const { emitNotification } = require('../realtime/notification.socket');
@@ -21,7 +20,6 @@ const { emitNotification } = require('../realtime/notification.socket');
  * Threshold alert notifications commit within the measurement transaction and dispatch after commit.
  */
 
-const RECORDED_AT_FUTURE_TOLERANCE_MS = WATER_RECORDED_AT_FUTURE_TOLERANCE_SECONDS * 1000;
 const FARM_TZ_OFFSET_MS = 7 * 60 * 60 * 1000; // Vietnam uses UTC+7 year-round.
 
 const METRIC_FIELDS = [
@@ -158,7 +156,7 @@ const getMetadata = async (accountId, seasonId, scope = 'ktv') => {
         schemaVersion: 1,
         policyVersion: WATER_METRICS_POLICY_VERSION,
         shrimpType: season.shrimpType,
-        recordedAtFutureToleranceSeconds: WATER_RECORDED_AT_FUTURE_TOLERANCE_SECONDS,
+        recordedAtFutureToleranceSeconds: 0,
         noteMaxLength: WATER_NOTE_MAX_LENGTH,
         metrics: Object.entries(WATER_METRIC_DEFINITIONS).map(([field, definition]) => ({
             field,
@@ -289,7 +287,7 @@ const buildThresholdAlertContent = (season, exceeded) => {
 
 /**
  * Create a water quality log for a technician currently assigned to an active season.
- * Reject measurements too far in the future and reuse matching idempotent requests.
+ * Reject future measurements and reuse matching idempotent requests.
  * Save threshold alerts with the log in one transaction, then emit the notification
  * after commit. Idempotency keys are cached only within this server instance.
  */
@@ -297,8 +295,8 @@ const createWaterLog = async (accountId, seasonId, payload, idempotencyKey) => {
     const season = await resolveKtvScope(accountId, seasonId, { requireActiveSeason: true });
 
     const recordedAt = new Date(payload.recordedAt);
-    if (recordedAt.getTime() > Date.now() + RECORDED_AT_FUTURE_TOLERANCE_MS) {
-        throw ApiError.badRequest(messages.WATER_LOG.RECORDED_AT_TOO_FAR_FUTURE);
+    if (recordedAt.getTime() > Date.now()) {
+        throw ApiError.badRequest(messages.WATER_LOG.RECORDED_AT_IN_FUTURE);
     }
 
     const metricData = {};

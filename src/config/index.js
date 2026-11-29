@@ -127,6 +127,7 @@ const config = {
             10000,
             Number(process.env.PRODUCTION_PROTOCOL_WORKER_INTERVAL_MS) || 60000,
         ),
+        requestTransactionTimeoutMs: 15000,
         transactionTimeoutMs: 60000,
         biomassMaxAgeHours: PRODUCTION_PROTOCOL_LIMITS.biomassMaxAgeHours,
     },

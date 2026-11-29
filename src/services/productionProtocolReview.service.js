@@ -266,7 +266,7 @@ const prepareCreation = async (client, ownerId, farmId, context) => {
             },
         },
     };
-    const owned = await client.protocol.findFirst({ where, select });
+    const owned = await client.protocol.findFirst({ where, select: { id: true, seasonId: true } });
     if (!owned) throw ApiError.notFound(messages.PROTOCOL.NOT_FOUND);
     // Use the same season-first lock order as approval and schedule execution.
     await client.$queryRaw`SELECT id FROM aquaculture_seasons WHERE id=${owned.seasonId}::uuid FOR UPDATE`;
@@ -286,7 +286,7 @@ const prepareCreation = async (client, ownerId, farmId, context) => {
         throw ApiError.forbidden(messages.PROTOCOL.CLOSED);
     }
     const items = await client.protocolItem.findMany({
-        where: { protocolId: protocol.id },
+        where: { protocolId: protocol.id, OR: [{ productId: null }, { id: context.itemId }] },
         orderBy: { sequenceOrder: 'asc' },
     });
     const item = items.find(row => row.id === context.itemId);
@@ -321,10 +321,8 @@ const linkCreatedMaterial = async (client, context, product, ownerId) => {
         throw ApiError.conflict(mismatch);
     }
     if (!item.recommendedManufacturerId) {
-        const manufacturer = await client.supplier.findFirst({
-            where: { id: product.manufacturerId, ownerId },
-            select: { createdAt: true, supplierType: true, note: true },
-        });
+        // The caller already checked ownership and locked the manufacturer row.
+        const manufacturer = product.manufacturer;
         if (!manufacturer || manufacturer.createdAt < protocol.submittedAt)
             throw ApiError.badRequest(messages.PROTOCOL.PROPOSED_SUPPLIER_REQUIRED);
         if (
@@ -353,9 +351,13 @@ const linkCreatedMaterial = async (client, context, product, ownerId) => {
         assertSelectionMatches(row, product);
         assertOperationalMaterial(product, row, protocol.season.pond.farmId, ownerId, protocol);
     }
+    const snapshot = Object.fromEntries(Object.keys(materialSelect).map(key => [key, product[key]]));
+    snapshot.manufacturer = Object.fromEntries(
+        Object.keys(materialSelect.manufacturer.select).map(key => [key, product.manufacturer[key]]),
+    );
     const linked = await client.protocolItem.updateMany({
         where: { protocolId: protocol.id, id: { in: matching.map(row => row.id) }, productId: null },
-        data: { productId: product.id, materialSnapshot: JSON.parse(JSON.stringify(product)) },
+        data: { productId: product.id, materialSnapshot: JSON.parse(JSON.stringify(snapshot)) },
     });
     if (linked.count !== matching.length) throw ApiError.conflict(messages.PROTOCOL.CONFLICT);
     const changed = await client.protocol.updateMany({

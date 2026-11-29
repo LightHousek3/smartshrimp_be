@@ -1,4 +1,5 @@
 const prisma = require('../config/prisma');
+const config = require('../config');
 const jobTransaction = require('../utils/jobTransaction');
 const logger = require('../config/logger');
 const lifecycle = require('./protocolLifecycle.service');
@@ -176,7 +177,7 @@ const remindSeason = async (seasonId, bootAt) => {
                 }
             }
         },
-        { timeout: 60000 },
+        { timeout: config.productionProtocol.transactionTimeoutMs },
     );
     notices.deliver(notifications);
 };

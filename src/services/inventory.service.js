@@ -49,7 +49,7 @@ const COMPLIANCE_FACT_FIELDS = [
     'evidenceUrls',
 ];
 
-const PRODUCT_SELECT = {
+const PRODUCT_FIELDS_SELECT = {
     id: true,
     farmId: true,
     name: true,
@@ -62,6 +62,14 @@ const PRODUCT_SELECT = {
     status: true,
     recommendationReason: true,
     manufacturerId: true,
+    compliance: true,
+    imageUrls: true,
+    createdAt: true,
+    updatedAt: true,
+};
+
+const PRODUCT_SELECT = {
+    ...PRODUCT_FIELDS_SELECT,
     manufacturer: {
         select: {
             id: true,
@@ -70,7 +78,6 @@ const PRODUCT_SELECT = {
             supplierType: true,
         },
     },
-    compliance: true,
     _count: {
         select: {
             inventoryTransactions: true,
@@ -80,9 +87,6 @@ const PRODUCT_SELECT = {
             protocolItems: { where: { protocol: { status: { not: PROTOCOL_STATUS.DRAFT } } } },
         },
     },
-    imageUrls: true,
-    createdAt: true,
-    updatedAt: true,
 };
 
 const BALANCE_SELECT = {
@@ -612,6 +616,7 @@ const createProduct = async (farmId, productData, ownerId) => {
     const { compliance = {}, protocolProposal, ...fields } = productData;
     const data = prepareProductData(fields, { fillDefaults: true });
     validateConversion(data);
+    const dossier = prepareOwnerCompliance(data, compliance, ownerId, new Date());
     try {
         const product = await prisma.$transaction(
             async (transaction) => {
@@ -624,39 +629,39 @@ const createProduct = async (farmId, productData, ownerId) => {
                           protocolProposal,
                       )
                     : null;
-                await requireSelectableSupplier(transaction, ownerId, data.manufacturerId, true);
+                const manufacturer = await requireSelectableSupplier(transaction, ownerId, data.manufacturerId, true);
                 await requireUniqueProductNameUnit(transaction, farmId, data.name, data.unit);
                 const created = await transaction.product.create({
                     data: {
                         ...data,
                         farmId,
-                        compliance: {
-                            create: prepareOwnerCompliance(data, compliance, ownerId, new Date()),
-                        },
+                        compliance: { create: dossier },
                     },
-                    select: PRODUCT_SELECT,
+                    select: PRODUCT_FIELDS_SELECT,
                 });
                 if (proposal) {
-                    const material = await transaction.product.findUnique({
-                        where: { id: created.id },
-                        select: protocolReview.materialSelect,
-                    });
                     await protocolReview.linkCreatedMaterial(
                         transaction,
                         proposal,
-                        material,
+                        { ...created, manufacturer },
                         ownerId,
                     );
                 }
-                return created;
+                const { id, name, status, supplierType } = manufacturer;
+                return {
+                    ...created,
+                    manufacturer: { id, name, status, supplierType },
+                    metadataLocked: Boolean(proposal),
+                };
             },
-            { isolationLevel: 'Serializable' },
+            { isolationLevel: 'Serializable', timeout: INVENTORY_LIMITS.CREATE_TRANSACTION_TIMEOUT_MS },
         );
-        return normalizeProduct({
-            ...product,
-            inventoryBalances: [],
-        });
+        return normalizeProduct(product);
     } catch (error) {
+        if (error.code === 'P2028') {
+            logger.warn('Product creation transaction expired.');
+            throw new ApiError(httpStatus.SERVICE_UNAVAILABLE, messages.INVENTORY.SAVE_TIMEOUT);
+        }
         return mapWriteError(error);
     }
 };

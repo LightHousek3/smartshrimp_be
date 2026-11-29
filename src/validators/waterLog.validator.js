@@ -3,8 +3,7 @@ const { WATER_METRIC_DEFINITIONS, WATER_NOTE_MAX_LENGTH, messages } = require('.
 
 /**
  * Water quality log validation follows the physical ranges in the database CHECK
- * constraints (BR-WATER-01). The service checks the five-minute future tolerance
- * against the current time when recording an observation (D3).
+ * constraints (BR-WATER-01). The service rejects future observations using the server clock.
  */
 
 const seasonIdParam = Joi.string().uuid({ version: 'uuidv4' }).required();

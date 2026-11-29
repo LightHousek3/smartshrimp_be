@@ -15,6 +15,8 @@ const SEVERITY_WEIGHT = {
     LOW: 1,
 };
 
+const RESPONSE_AUTHOR_SELECT = { id: true, fullName: true, role: true, avatarUrl: true };
+
 /** Lock the season before its case, matching approval and operation lock order. */
 const findCaseForMutation = async (tx, expertId, caseId) => {
     const context = await tx.diseaseCase.findUnique({
@@ -292,9 +294,7 @@ const detail = async (expertId, caseId) => {
             responses: {
                 orderBy: { createdAt: 'asc' },
                 include: {
-                    author: {
-                        select: { id: true, fullName: true, role: true, avatarUrl: true },
-                    },
+                    author: { select: RESPONSE_AUTHOR_SELECT },
                 },
             },
             statusHistory: {
@@ -535,7 +535,7 @@ const respond = async (expertId, caseId, data) => {
                 replyToResponseId: data.replyToResponseId ?? null,
                 createdAt: now,
             },
-            include: { author: { select: { id: true, fullName: true, role: true } } },
+            include: { author: { select: RESPONSE_AUTHOR_SELECT } },
         });
         const notifications = await notifyParticipants(
             tx,
@@ -579,10 +579,10 @@ const care = async (expertId, caseId, data) => {
         }
         if (diseaseCase.status === 'IN_TREATMENT')
             throw ApiError.conflict(messages.DISEASE_CASE.PROTOCOL_RUNNING_BLOCK);
-        const holds = await lifecycle.activeHolds(tx, diseaseCase.seasonId);
         const now = new Date();
         const reason = data.reason.trim();
         const context = await caseCare.context(tx, diseaseCase, now);
+        const holds = context.productionHolds;
         if (!context.care.available || data.episodeId !== context.care.episodeId) {
             throw ApiError.conflict(
                 context.care.unavailableReason || messages.TREATMENT_PROTOCOL.CARE_NOT_PENDING,

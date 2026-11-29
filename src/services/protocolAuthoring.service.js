@@ -120,7 +120,7 @@ const createWorkflow = ({ protocolType = 'PRODUCTION', diseaseCaseId = null } = 
     /** Surface stale revisions and concurrent database changes as protocol conflicts. */
     const mapError = (error) => {
         if (
-            ['P2002', 'P2034', 'P2025', 'P2003', 'P2028'].includes(error.code) ||
+            ['P2002', 'P2034', 'P2025', 'P2003'].includes(error.code) ||
             (error.code === 'P2010' && ['40001', '40P01', '55P03'].includes(error.meta?.code))
         ) {
             throw ApiError.conflict(messages.PRODUCTION_PROTOCOL.CONFLICT);
@@ -439,6 +439,8 @@ const createWorkflow = ({ protocolType = 'PRODUCTION', diseaseCaseId = null } = 
         reviewedAt: row.reviewedAt,
         reviewedBy: row.reviewedBy,
         rejectionReason: row.rejectionReason,
+        abortedAt: row.abortedAt,
+        abortReason: row.abortReason,
         stages: protocolStages(row),
         ungroupedItems: [],
         statusHistory,

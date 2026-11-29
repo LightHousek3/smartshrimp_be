@@ -1,5 +1,5 @@
 const Joi = require('joi');
-const { HEALTH_STATUS, WATER_RECORDED_AT_FUTURE_TOLERANCE_SECONDS, messages } = require('../constants');
+const { HEALTH_STATUS, messages } = require('../constants');
 
 /**
  * Validators for shrimp health logs (shrimp_health_logs).
@@ -16,12 +16,21 @@ const { HEALTH_STATUS, WATER_RECORDED_AT_FUTURE_TOLERANCE_SECONDS, messages } = 
 const seasonIdParam = Joi.string().uuid({ version: 'uuidv4' }).required();
 const logIdParam = Joi.string().uuid({ version: 'uuidv4' }).required();
 
+// Older app versions sent farm wall times without an offset. Explicit offsets take precedence.
+const localIsoDateTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/;
+const farmDateTime = Joi.date().iso().custom((value, { original }) =>
+    typeof original === 'string' && localIsoDateTime.test(original)
+        ? new Date(`${original}+07:00`)
+        : value,
+);
+
 const getPopulation = {
     params: Joi.object({ seasonId: seasonIdParam }),
-    query: Joi.object({ at: Joi.date().iso().custom((value, helpers) =>
-        value.getTime() > Date.now() + WATER_RECORDED_AT_FUTURE_TOLERANCE_SECONDS * 1000
-            ? helpers.error('date.future') : value)
-        .messages({ 'date.future': messages.SHRIMP_HEALTH_LOG.RECORDED_AT_TOO_FAR_FUTURE }) }),
+    query: Joi.object({
+        at: farmDateTime.max('now').messages({
+            'date.max': messages.SHRIMP_HEALTH_LOG.RECORDED_AT_IN_FUTURE,
+        }),
+    }),
 };
 
 /**
@@ -33,7 +42,7 @@ const createShrimpHealthLog = {
     }),
     body: Joi.object()
         .keys({
-            recordedAt: Joi.date().iso().required(),
+            recordedAt: farmDateTime.required(),
             sampleSize: Joi.number().integer().positive().allow(null),
             avgWeightG: Joi.number().positive().max(1000).allow(null),
             avgLengthCm: Joi.number().positive().max(100).allow(null),
@@ -67,8 +76,8 @@ const listShrimpHealthLogs = {
         seasonId: seasonIdParam,
     }),
     query: Joi.object().keys({
-        from: Joi.date().iso(),
-        to: Joi.date().iso().min(Joi.ref('from')),
+        from: farmDateTime,
+        to: farmDateTime.min(Joi.ref('from')),
         includeVoided: Joi.boolean().default(false),
         filter: Joi.string().valid('all', 'valid', 'voided'),
         healthStatus: Joi.string().valid(...Object.values(HEALTH_STATUS)),
@@ -112,8 +121,8 @@ const getStatistics = {
         seasonId: seasonIdParam,
     }),
     query: Joi.object().keys({
-        from: Joi.date().iso().required(),
-        to: Joi.date().iso().min(Joi.ref('from')).required(),
+        from: farmDateTime.required(),
+        to: farmDateTime.min(Joi.ref('from')).required(),
         granularity: Joi.string().valid('day', 'week').default('day'),
     }),
 };
