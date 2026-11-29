@@ -5,6 +5,9 @@ node_modules/
 .env
 .env.local
 .env.production
+.env.container
+.env.example
+.secrets/
 
 # Logs
 logs/
@@ -32,3 +35,12 @@ uploads/
 
 # Misc
 *.tgz
+
+# Test
+tests/*
+test/*
+
+# Docs
+docs/*
+docs/unit-tests/
+

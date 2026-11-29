@@ -1,7 +1,6 @@
-const config = require('../config');
 const logger = require('../config/logger');
 const { ApiError } = require('../utils');
-const { httpStatus } = require('../constants');
+const { httpStatus, messages } = require('../constants');
 
 /**
  * Convert non-ApiError to ApiError
@@ -10,8 +9,13 @@ const errorConverter = (err, req, res, next) => {
     let error = err;
 
     if (!(error instanceof ApiError)) {
-        const statusCode = error.statusCode || httpStatus.INTERNAL_SERVER_ERROR;
-        const message = error.message || 'Internal Server Error';
+        const databaseUnavailable =
+            ['P1001', 'P1002', 'P1017', 'P2024', 'P2028', 'P2037'].includes(error.code) ||
+            /EMAXCONNSESSION|remaining connection slots|max clients reached/i.test(error.message || '');
+        const statusCode = databaseUnavailable
+            ? httpStatus.SERVICE_UNAVAILABLE
+            : error.statusCode || httpStatus.INTERNAL_SERVER_ERROR;
+        const message = error.message || messages.SERVER.INTERNAL_ERROR;
         error = new ApiError(statusCode, message, false, err.stack);
     }
 
@@ -24,10 +28,14 @@ const errorConverter = (err, req, res, next) => {
 const errorHandler = (err, req, res, next) => {
     let { statusCode, message } = err;
 
-    // In production, hide internal error details
-    if (config.env === 'production' && !err.isOperational) {
-        statusCode = httpStatus.INTERNAL_SERVER_ERROR;
-        message = 'Internal Server Error';
+    // Client messages remain safe and localized; diagnostic details belong in logs.
+    if (!err.isOperational) {
+        message =
+            statusCode === httpStatus.BAD_REQUEST
+                ? messages.COMMON.BAD_REQUEST
+                : statusCode === httpStatus.SERVICE_UNAVAILABLE
+                  ? messages.SERVER.SERVICE_UNAVAILABLE
+                  : messages.SERVER.INTERNAL_ERROR;
     }
 
     // Log error
@@ -46,7 +54,7 @@ const errorHandler = (err, req, res, next) => {
         success: false,
         statusCode,
         message,
-        ...(config.env === 'development' && { stack: err.stack }),
+        ...(err.isOperational && err.errorCode && { errorCode: err.errorCode }),
     };
 
     res.status(statusCode).json(response);
@@ -56,7 +64,7 @@ const errorHandler = (err, req, res, next) => {
  * Handle 404 - Route not found
  */
 const notFoundHandler = (req, res, next) => {
-    next(new ApiError(httpStatus.NOT_FOUND, `Route ${req.originalUrl} not found`));
+    next(ApiError.notFound());
 };
 
 module.exports = {

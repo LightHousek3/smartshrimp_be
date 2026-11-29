@@ -20,20 +20,27 @@
         "express"
     ],
     "dependencies": {
+        "@prisma/client": "^6.16.2",
+        "@socket.io/redis-adapter": "^8.3.0",
         "axios": "^1.16.1",
+        "bcryptjs": "^3.0.2",
         "compression": "^1.7.4",
         "cookie-parser": "^1.4.6",
         "cors": "^2.8.5",
         "dotenv": "^16.4.5",
         "express": "^4.21.0",
         "express-rate-limit": "^7.4.0",
+        "firebase-admin": "^14.5.1",
         "helmet": "^7.1.0",
         "hpp": "^0.2.3",
         "joi": "^17.13.3",
         "jsonwebtoken": "^9.0.2",
         "morgan": "^1.10.0",
+        "multer": "2.5.0",
         "node-cron": "^4.2.1",
         "nodemailer": "^8.0.1",
+        "redis": "^5.12.4",
+        "socket.io": "^4.8.3",
         "swagger-jsdoc": "^6.2.8",
         "swagger-ui-express": "^5.0.1",
         "uuid": "^14.0.0",
@@ -43,10 +50,11 @@
         "eslint": "^8.57.0",
         "jest": "^29.7.0",
         "nodemon": "^3.1.4",
+        "prisma": "^6.16.2",
         "supertest": "^7.0.0"
     },
     "engines": {
-        "node": ">=18.0.0"
+        "node": ">=22"
     },
     "author": "",
     "license": "ISC",
