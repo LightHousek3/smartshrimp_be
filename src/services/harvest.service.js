@@ -7,6 +7,7 @@ const { populationAvailable, recalculateHealthPopulations } = require('./seasonP
 const { Prisma } = require('@prisma/client');
 // The config entry point exposes settings; Prisma has a dedicated shared client.
 const prisma = require('../config/prisma');
+const config = require('../config');
 const lifecycle = require('./protocolLifecycle.service');
 const { ApiError } = require('../utils');
 const {
@@ -532,7 +533,7 @@ const create = async (ownerId, seasonId, body, key) => {
                     notificationAccountIds,
                 };
             },
-            { isolationLevel: 'Serializable' },
+            { isolationLevel: 'Serializable', timeout: config.productionProtocol.requestTransactionTimeoutMs },
         );
         result.notificationAccountIds.forEach((accountId) => {
             emitNotification(accountId, 'notification:new', { referenceId: seasonId });

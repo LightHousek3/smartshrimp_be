@@ -352,6 +352,7 @@ const messages = {
         INVALID_CURSOR: 'Không tìm thấy mốc phân trang lịch sử kho',
         INVALID_REFERENCE: 'referenceType và referenceId phải được cung cấp cùng nhau',
         CHANGE_CONFLICT: 'Dữ liệu kho đã thay đổi. Vui lòng tải lại và thử lại',
+        SAVE_TIMEOUT: 'Lưu vật tư mất nhiều thời gian hơn dự kiến. Vui lòng tải lại và thử lại.',
         LOW_STOCK_TITLE: 'Vật tư sắp hết',
     },
 
@@ -543,7 +544,7 @@ const messages = {
         AT_LEAST_ONE_METRIC: 'Phải nhập ít nhất một chỉ số đo',
         DUPLICATE_LOG: 'Nhật ký đo nước cho thời điểm này đã tồn tại',
         IDEMPOTENCY_KEY_REUSED: 'Khóa lưu nhật ký đã được dùng cho nội dung khác',
-        RECORDED_AT_TOO_FAR_FUTURE: 'Thời điểm đo không được vượt quá hiện tại 5 phút',
+        RECORDED_AT_IN_FUTURE: 'Thời điểm đo không thể ở tương lai.',
         INVALID_DATE_RANGE: 'Khoảng thời gian thống kê tối đa 90 ngày',
         REVERSED_DATE_RANGE: 'Ngày kết thúc không được trước ngày bắt đầu.',
     },
@@ -573,7 +574,7 @@ const messages = {
         INVALID_RECORDED_AT: 'Thời điểm ghi nhận không hợp lệ',
         DUPLICATE_LOG: 'Bản ghi sức khỏe tôm cho thời điểm này đã tồn tại',
         IDEMPOTENCY_KEY_REUSED: 'Khóa lưu bản ghi đã được dùng cho nội dung khác',
-        RECORDED_AT_TOO_FAR_FUTURE: 'Thời điểm ghi nhận không được vượt quá hiện tại 5 phút',
+        RECORDED_AT_IN_FUTURE: 'Thời điểm ghi nhận không thể ở tương lai.',
         INVALID_DATE_RANGE: 'Khoảng thời gian thống kê không hợp lệ hoặc vượt quá 90 ngày',
     },
 

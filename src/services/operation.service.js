@@ -945,7 +945,7 @@ const executeSchedule = async (technicianId, scheduleId, payload) => {
                 error.code === 'P2034' ||
                 (error.code === 'P2010' && ['40001', '40P01'].includes(error.meta?.code));
             if (retryable && attempt < 2) continue;
-            if (retryable || ['P2002', 'P2028'].includes(error.code))
+            if (retryable || error.code === 'P2002')
                 throw ApiError.conflict(messages.OPERATION.EXECUTION_CONFLICT);
             if (
                 error instanceof ApiError &&
@@ -1057,7 +1057,7 @@ const executeSchedulesBatch = async (technicianId, items) => {
                 error.code === 'P2034' ||
                 (error.code === 'P2010' && ['40001', '40P01'].includes(error.meta?.code));
             if (retryable && attempt < 2) continue;
-            if (retryable || ['P2002', 'P2028'].includes(error.code))
+            if (retryable || error.code === 'P2002')
                 throw ApiError.conflict(messages.OPERATION.EXECUTION_CONFLICT);
             if (
                 error instanceof ApiError &&

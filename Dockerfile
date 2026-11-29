@@ -16,7 +16,7 @@ RUN PRISMA_SKIP_POSTINSTALL_GENERATE=1 npm ci \
 
 FROM base AS runtime
 
-ENV NODE_ENV=production
+ENV NODE_ENV=development
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY package.json ./
 COPY src ./src

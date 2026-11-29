@@ -9,9 +9,10 @@ const errorConverter = (err, req, res, next) => {
     let error = err;
 
     if (!(error instanceof ApiError)) {
-        const connectionUnavailable = ['P1001', 'P1002', 'P1017', 'P2024', 'P2037'].includes(error.code)
-            || /EMAXCONNSESSION|remaining connection slots|max clients reached/i.test(error.message || '');
-        const statusCode = connectionUnavailable
+        const databaseUnavailable =
+            ['P1001', 'P1002', 'P1017', 'P2024', 'P2028', 'P2037'].includes(error.code) ||
+            /EMAXCONNSESSION|remaining connection slots|max clients reached/i.test(error.message || '');
+        const statusCode = databaseUnavailable
             ? httpStatus.SERVICE_UNAVAILABLE
             : error.statusCode || httpStatus.INTERNAL_SERVER_ERROR;
         const message = error.message || messages.SERVER.INTERNAL_ERROR;

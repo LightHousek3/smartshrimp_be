@@ -20,7 +20,6 @@ services:
       - path: ${BE_ENV_FILE:-.env.container}
         format: raw
     environment:
-      NODE_ENV: production
       PORT: '3000'
       LOG_DIR: ''
       REDIS_URL: redis://redis-cache:6379

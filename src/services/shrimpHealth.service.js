@@ -11,7 +11,6 @@ const {
     SEASON_STATUS,
     HEALTH_STATUS,
     OPERATION_STATUS,
-    WATER_RECORDED_AT_FUTURE_TOLERANCE_SECONDS,
 } = require('../constants');
 
 /**
@@ -20,7 +19,6 @@ const {
  * Non-voided observations provide the authoritative biomass basis for rolling operational schedules.
  */
 
-const RECORDED_AT_FUTURE_TOLERANCE_MS = (WATER_RECORDED_AT_FUTURE_TOLERANCE_SECONDS || 300) * 1000;
 const STATISTICS_MAX_RANGE_DAYS = 90;
 const FARM_TZ_OFFSET_MS = 7 * 60 * 60 * 1000; // Asia/Saigon UTC+7
 
@@ -263,11 +261,12 @@ const createShrimpHealthLog = async (accountId, seasonId, data, idempotencyKey =
     if (Number.isNaN(recordedAt.getTime())) {
         throw ApiError.badRequest(messages.SHRIMP_HEALTH_LOG.INVALID_RECORDED_AT);
     }
-    if (recordedAt.getTime() > Date.now() + RECORDED_AT_FUTURE_TOLERANCE_MS) {
-        throw ApiError.badRequest(messages.SHRIMP_HEALTH_LOG.RECORDED_AT_TOO_FAR_FUTURE);
+    const now = Date.now();
+    if (recordedAt.getTime() > now) {
+        throw ApiError.badRequest(messages.SHRIMP_HEALTH_LOG.RECORDED_AT_IN_FUTURE);
     }
     // Observations cannot be backdated to previous calendar days in the farm timezone (UTC+7).
-    const nowFarm = new Date(Date.now() + FARM_TZ_OFFSET_MS);
+    const nowFarm = new Date(now + FARM_TZ_OFFSET_MS);
     const startOfTodayFarm = new Date(
         Date.UTC(nowFarm.getUTCFullYear(), nowFarm.getUTCMonth(), nowFarm.getUTCDate()) -
             FARM_TZ_OFFSET_MS,

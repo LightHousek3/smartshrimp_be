@@ -1,4 +1,5 @@
 const prisma = require('../config/prisma');
+const config = require('../config');
 const { Prisma } = require('@prisma/client');
 const lifecycle = require('./protocolLifecycle.service');
 const { emitNotification } = require('../realtime/notification.socket');
@@ -21,6 +22,10 @@ const {
 } = require('../constants');
 
 const MAX_INITIAL_DENSITY_PER_M2 = 9999999999.99;
+const seasonWriteOptions = {
+    isolationLevel: 'Serializable',
+    timeout: config.productionProtocol.requestTransactionTimeoutMs,
+};
 const MaterialCostDecimal = Prisma.Decimal.clone({ precision: 50 });
 const CANCELLABLE_STATUSES = [SEASON_STATUS.PLANNING, SEASON_STATUS.ACTIVE];
 const API_TIMESTAMP_PRECISION_MS = 1;
@@ -659,7 +664,7 @@ const createSeason = async (seasonData, ownerId) => {
                 });
                 return findOwnedSeasonDetail(transaction, created.id, ownerId);
             },
-            { isolationLevel: 'Serializable' },
+            seasonWriteOptions,
         );
 
         return normalizeSeasonDetail(season);
@@ -780,7 +785,7 @@ const assignPersonnel = async (seasonId, { accountId, role }, ownerId) => {
 
                 return { assignment, notificationId: notification.id };
             },
-            { isolationLevel: 'Serializable' },
+            seasonWriteOptions,
         );
 
         emitNotification(accountId, 'notification:new', {
@@ -966,7 +971,7 @@ const replacePersonnel = async (
                     notificationAccountIds: [currentAssignment.accountId, accountId],
                 };
             },
-            { isolationLevel: 'Serializable' },
+            seasonWriteOptions,
         );
 
         result.notificationAccountIds.forEach((notificationAccountId) => {
@@ -1052,7 +1057,7 @@ const updateSeason = async (seasonId, seasonData, ownerId) => {
                 }
                 return findOwnedSeasonDetail(transaction, seasonId, ownerId);
             },
-            { isolationLevel: 'Serializable' },
+            seasonWriteOptions,
         );
 
         return normalizeSeasonDetail(season);
@@ -1143,14 +1148,15 @@ const activateSeason = async (seasonId, { expectedUpdatedAt, actualStockingDate,
     try {
         const result = await prisma.$transaction(
             async (transaction) => {
-                const current = await findOwnedSeasonDetail(transaction, seasonId, ownerId);
+                const current = await findOwnedSeason(transaction, seasonId, ownerId);
                 if (current.status !== SEASON_STATUS.PLANNING) {
                     throw new ApiError(
                         httpStatus.CONFLICT,
                         messages.SEASON.ACTIVATION_REQUIRES_PLANNING,
                     );
                 }
-                const eligibility = buildActivationEligibility(current, ownerId);
+                const protocols = await getApprovedProductionProtocols(transaction, seasonId);
+                const eligibility = buildActivationEligibility({ ...current, protocols }, ownerId);
                 if (!eligibility.canActivate) {
                     throw new ApiError(
                         httpStatus.CONFLICT,
@@ -1167,7 +1173,7 @@ const activateSeason = async (seasonId, { expectedUpdatedAt, actualStockingDate,
                     throw ApiError.badRequest(messages.SEASON.ACTIVATION_DELAY_REASON_REQUIRED);
                 const stockingDate = parseDateOnly(actualStockingDate);
                 assertDateRange(stockingDate, current.expectedEndDate);
-                const approved = current.protocols.find(({ status }) => status === 'APPROVED');
+                const [approved] = protocols;
 
                 const update = await transaction.aquacultureSeason.updateMany({
                     where: {
@@ -1204,7 +1210,7 @@ const activateSeason = async (seasonId, { expectedUpdatedAt, actualStockingDate,
                 const season = await findOwnedSeasonDetail(transaction, seasonId, ownerId);
                 return { season, notificationAccountIds: notifications.accountIds };
             },
-            { isolationLevel: 'Serializable' },
+            seasonWriteOptions,
         );
 
         emitStatusNotifications(result.notificationAccountIds, seasonId);
@@ -1223,7 +1229,7 @@ const cancelSeason = async (seasonId, { reason, expectedUpdatedAt }, ownerId) =>
     try {
         const result = await prisma.$transaction(
             async (transaction) => {
-                const current = await findOwnedSeasonDetail(transaction, seasonId, ownerId);
+                const current = await findOwnedSeason(transaction, seasonId, ownerId);
                 if (!CANCELLABLE_STATUSES.includes(current.status)) {
                     throw new ApiError(
                         httpStatus.CONFLICT,
@@ -1270,7 +1276,7 @@ const cancelSeason = async (seasonId, { reason, expectedUpdatedAt }, ownerId) =>
                     notificationAccountIds: notifications.accountIds,
                 };
             },
-            { isolationLevel: 'Serializable' },
+            seasonWriteOptions,
         );
 
         emitStatusNotifications(result.notificationAccountIds, seasonId);

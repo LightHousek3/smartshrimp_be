@@ -221,7 +221,7 @@ const list = async (ownerId, { seasonId, protocolType, status, page = 1, limit =
                 },
             };
         },
-        { isolationLevel: 'RepeatableRead' },
+        { isolationLevel: 'RepeatableRead', timeout: config.productionProtocol.requestTransactionTimeoutMs },
     );
 
 /**
@@ -327,7 +327,7 @@ const detail = async (ownerId, id, now = new Date()) =>
                     p.season.pond.farm.status === FARM_STATUS.ACTIVE,
             };
         },
-        { isolationLevel: 'RepeatableRead' },
+        { isolationLevel: 'RepeatableRead', timeout: config.productionProtocol.requestTransactionTimeoutMs },
     );
 
 /**
@@ -347,7 +347,7 @@ const day = async (ownerId, id, selectedDay) =>
             });
             return readDay(client, p, selectedDay);
         },
-        { isolationLevel: 'RepeatableRead' },
+        { isolationLevel: 'RepeatableRead', timeout: config.productionProtocol.requestTransactionTimeoutMs },
     );
 
 /**

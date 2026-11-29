@@ -59,6 +59,7 @@ const context = async (tx, diseaseCase, at = new Date()) => {
         },
     });
     const readiness = await lifecycle.productionReadiness(tx, diseaseCase.seasonId, at, {
+        holds,
         ignoreHoldIds: own.map((row) => row.id),
         calculate: true,
     });

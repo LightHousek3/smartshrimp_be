@@ -1,5 +1,6 @@
 const { Prisma } = require('@prisma/client');
 const prisma = require('../config/prisma');
+const config = require('../config');
 const { ApiError, productionSchedule: scheduleRules } = require('../utils');
 const { readSources, populationMatches } = require('./seasonBiomass.service');
 const { timingComparison, TIMING, operationOccurrenceKey } = require('../utils/protocolExecution');
@@ -487,7 +488,7 @@ const getOverview = (accountId, now = new Date()) =>
                     .map((s) => presentSeason(s, sources, now)),
             };
         },
-        { isolationLevel: 'RepeatableRead' },
+        { isolationLevel: 'RepeatableRead', timeout: config.productionProtocol.requestTransactionTimeoutMs },
     );
 
 const readScheduleWarnings = async (tx, season, now) => {
