@@ -45,8 +45,15 @@ const formatVietnamDate = (date) => {
  */
 const readSystemOverview = async () => {
     // The view and the seven-day window share the same database clock and snapshot.
-    const [[overviewRows], accountsGroup, aiRows, ragRows] = await prisma.$transaction([
-        prisma.$queryRaw`SELECT *, CURRENT_TIMESTAMP AS snapshot_at FROM v_admin_system_overview`,
+    const [[overview = {}], accountsGroup, aiRows, ragRows] = await prisma.$transaction([
+        prisma.$queryRaw`
+            SELECT CURRENT_TIMESTAMP AS snapshot_at,
+                   overview.managed_accounts, overview.active_farms, overview.active_seasons,
+                   overview.ai_requests_today, overview.rag_questions_today
+            FROM (VALUES (1)) AS snapshot(anchor)
+            LEFT JOIN public.v_admin_system_overview AS overview ON TRUE
+            LIMIT 1
+        `,
         prisma.account.groupBy({ by: ['status'], _count: { _all: true } }),
         prisma.$queryRaw`
             SELECT * FROM v_ai_daily_analytics
@@ -74,7 +81,7 @@ const readSystemOverview = async () => {
     }
 
     // Build continuous 7-day window
-    const now = overviewRows.snapshot_at;
+    const now = overview.snapshot_at ?? new Date();
     const dates = [];
     for (let i = 6; i >= 0; i -= 1) {
         const d = new Date(now.getTime() - i * 86400000);
@@ -147,19 +154,15 @@ const readSystemOverview = async () => {
 
     const systemOverview = {
         totalAccounts,
-        managedAccounts: Number(overviewRows?.managed_accounts || 0),
-        activeAccounts: statusCounts[ACCOUNT_STATUS.ACTIVE] !== undefined
-            ? statusCounts[ACCOUNT_STATUS.ACTIVE]
-            : Number(overviewRows?.active_accounts || 0),
-        pendingActivation: statusCounts[ACCOUNT_STATUS.PENDING_ACTIVATION] !== undefined
-            ? statusCounts[ACCOUNT_STATUS.PENDING_ACTIVATION]
-            : Number(overviewRows?.pending_activation_accounts || 0),
+        managedAccounts: Number(overview.managed_accounts ?? 0),
+        activeAccounts: statusCounts[ACCOUNT_STATUS.ACTIVE],
+        pendingActivation: statusCounts[ACCOUNT_STATUS.PENDING_ACTIVATION],
         blockedAccounts: statusCounts[ACCOUNT_STATUS.BLOCKED] || 0,
         inactiveAccounts: statusCounts[ACCOUNT_STATUS.INACTIVE] || 0,
-        activeFarms: Number(overviewRows?.active_farms || 0),
-        activeSeasons: Number(overviewRows?.active_seasons || 0),
-        aiRequestsToday: Number(overviewRows?.ai_requests_today || 0),
-        ragQuestionsToday: Number(overviewRows?.rag_questions_today || 0),
+        activeFarms: Number(overview.active_farms ?? 0),
+        activeSeasons: Number(overview.active_seasons ?? 0),
+        aiRequestsToday: Number(overview.ai_requests_today ?? aiDailyMetrics.at(-1).total),
+        ragQuestionsToday: Number(overview.rag_questions_today ?? ragDailyMetrics.at(-1).total),
     };
 
     const accountStatusBreakdown = [
@@ -194,10 +197,8 @@ const readSystemOverview = async () => {
     ];
 
     return {
-        systemOverview,
-        aiDailyMetrics,
-        ragDailyMetrics,
-        accountStatusBreakdown,
+        data: { systemOverview, aiDailyMetrics, ragDailyMetrics, accountStatusBreakdown },
+        cacheable: overview.snapshot_at != null && overview.managed_accounts != null,
     };
 };
 
@@ -224,16 +225,16 @@ const loadOverview = async (key, day) => {
         return cached;
     }
     logger.debug('Admin dashboard cache miss.');
-    const overview = await readSystemOverview();
-    // A request crossing Vietnam midnight must not populate the previous day's key.
-    if (overview.aiDailyMetrics.at(-1).fullDate === day && formatVietnamDate(new Date()) === day) {
-        await redis.set(key, JSON.stringify(overview), CACHE_TTL_SECONDS);
+    const { data, cacheable } = await readSystemOverview();
+    // Skip caching if the overview is incomplete or the request crossed Vietnam midnight.
+    if (cacheable && data.aiDailyMetrics.at(-1).fullDate === day && formatVietnamDate(new Date()) === day) {
+        await redis.set(key, JSON.stringify(data), CACHE_TTL_SECONDS);
     }
-    return overview;
+    return data;
 };
 
-const getSystemOverview = () => {
-    if (!config.redis?.url) return readSystemOverview();
+const getSystemOverview = async () => {
+    if (!config.redis?.url) return (await readSystemOverview()).data;
     const day = formatVietnamDate(new Date());
     const key = `${config.redis.keyPrefix}:cache:admin-overview:v1:${day}`;
     if (!pendingOverviews.has(key)) {
