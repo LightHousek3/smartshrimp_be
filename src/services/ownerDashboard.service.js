@@ -244,7 +244,6 @@ const getOverview = async (ownerId, now = new Date()) =>
                     },
                     orderBy: [{ name: 'asc' }, { id: 'asc' }],
                 }),
-                // Existing task statuses determine actionable work, without soft-delete columns.
                 tx.task.findMany({
                     where: {
                         farmId: { in: farmIds },
