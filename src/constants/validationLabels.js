@@ -94,6 +94,7 @@ module.exports = Object.freeze({
     filter: 'Bộ lọc nhật ký',
     granularity: 'Chu kỳ thống kê',
     harvestId: 'Mã lần thu hoạch',
+    avgSizePerKg: 'Cỡ tôm (con/kg)',
     harvestType: 'Loại thu hoạch',
     harvestedAt: 'Thời điểm thu hoạch',
     totalWeightKg: 'Tổng khối lượng thu hoạch',
