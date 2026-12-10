@@ -36,9 +36,14 @@ const create = {
         harvestType: Joi.string().valid('PARTIAL', 'FINAL').required(),
         harvestedAt: Joi.date().iso().required(),
         totalWeightKg: decimal(99999999999.999, 3).required(),
-        // Fresh PARTIAL requires a count in the service, after legacy replay lookup.
-        quantityCount: Joi.when('harvestType', {
-            is: 'FINAL', then: count.required(), otherwise: count.allow(null),
+        // Explicit null identifies a missing size; omitted size preserves the legacy count path.
+        avgSizePerKg: Joi.number().positive().precision(2).strict().allow(null),
+        quantityCount: Joi.when('avgSizePerKg', {
+            is: Joi.exist(),
+            then: Joi.any().strip(),
+            otherwise: Joi.when('harvestType', {
+                is: 'PARTIAL', then: count.allow(null), otherwise: count,
+            }),
         }),
         pricePerKg: price.allow(null),
         // Accept the optional remainder from older clients. The service derives it for new partials.

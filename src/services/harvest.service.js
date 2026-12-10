@@ -36,6 +36,15 @@ const validationError = (message, errorCode) => Object.assign(ApiError.badReques
 const speciesThresholds = (season) =>
     HARVEST_POLICY.speciesThresholdsEnabled ? HARVEST_SPECIES_THRESHOLDS[season.shrimpType] : null;
 
+const validateSpeciesSize = (size, season) => {
+    const thresholds = speciesThresholds(season);
+    if (!thresholds) return;
+    const { min, max } = thresholds.size;
+    if (size.lt(min) || size.gt(max)) {
+        throw validationError(M.SIZE_OUT_OF_RANGE(min, max), HARVEST_ERROR_CODE.SIZE_OUT_OF_RANGE);
+    }
+};
+
 /** Warn about an unusual size without blocking an otherwise eligible harvest. */
 const harvestSizeWarning = (value, season) => {
     if (value == null) return null;
@@ -279,12 +288,16 @@ const detail = async (ownerId, seasonId, harvestId) => {
 
 // Treat omitted, blank, and whitespace-only optional text as the same persisted value.
 const nullableText = (value) => value?.trim() || null;
+const estimateCount = (weight, size) =>
+    weight.mul(size).toFixed(0, Prisma.Decimal.ROUND_HALF_UP);
+
 // Canonicalize request and stored values so retries compare content rather than representation.
 const comparable = (body) => ({
     harvestType: body.harvestType,
     harvestedAt: new Date(body.harvestedAt).toISOString(),
     totalWeightKg: Number(body.totalWeightKg),
     quantityCount: body.quantityCount == null ? null : String(body.quantityCount),
+    avgSizePerKg: body.avgSizePerKg == null ? null : Number(body.avgSizePerKg),
     pricePerKg: body.pricePerKg == null ? null : Number(body.pricePerKg),
     estimatedRemainingCount:
         body.harvestType === 'FINAL' ? '0'
@@ -305,6 +318,9 @@ const create = async (ownerId, seasonId, body, key) => {
             async (tx) => {
                 const season = await scope(tx, ownerId, seasonId, true);
                 const input = comparable(body);
+                const hasSizeInput = body.avgSizePerKg !== undefined;
+                const weight = new Prisma.Decimal(input.totalWeightKg);
+                const enteredSize = input.avgSizePerKg == null ? null : new Prisma.Decimal(input.avgSizePerKg);
                 const [existing] = await readRows(tx, Prisma.sql`h.idempotency_key = ${key}::uuid`);
                 // Replays precede the ACTIVE check so a lost final response remains recoverable.
                 if (existing) {
@@ -312,10 +328,15 @@ const create = async (ownerId, seasonId, body, key) => {
                     if (existing.season_id !== seasonId || existing.recorded_by !== ownerId)
                         throw ApiError.conflict(M.KEY_CONFLICT);
                     const saved = normalize(existing, season);
-                    const savedInput = comparable(saved);
+                    if (hasSizeInput && !enteredSize) throw ApiError.conflict(M.KEY_CONFLICT);
+                    const savedInput = comparable({
+                        ...saved,
+                        avgSizePerKg: hasSizeInput ? saved.avgSizePerKg : null,
+                    });
                     // An omitted derived field is not part of the client's retry fingerprint.
                     const replayInput = {
                         ...input,
+                        quantityCount: enteredSize ? estimateCount(weight, enteredSize) : input.quantityCount,
                         estimatedRemainingCount:
                             input.estimatedRemainingCount ?? savedInput.estimatedRemainingCount,
                         // A later confirmation can fill a price omitted from the original request.
@@ -381,6 +402,17 @@ const create = async (ownerId, seasonId, body, key) => {
                     }
                 }
                 const available = history.remaining;
+                if (hasSizeInput) {
+                    if (!enteredSize) {
+                        throw validationError(M.SIZE_REQUIRED, HARVEST_ERROR_CODE.SIZE_REQUIRED);
+                    }
+                    input.quantityCount = estimateCount(weight, enteredSize);
+                    if (input.quantityCount === '0' || enteredSize.lt(HARVEST_LIMITS.sizeMinPerKg)
+                        || enteredSize.gt(HARVEST_LIMITS.sizeMaxPerKg)) {
+                        throw validationError(M.INVALID_QUANTITY, HARVEST_ERROR_CODE.INVALID_QUANTITY);
+                    }
+                }
+                if (enteredSize) validateSpeciesSize(enteredSize, season);
                 const quantity = input.quantityCount == null ? 0n : BigInt(input.quantityCount);
                 let remaining = 0n;
                 if (input.harvestType === 'FINAL') {
@@ -424,7 +456,6 @@ const create = async (ownerId, seasonId, body, key) => {
                 }
                 const biomassWarning = await biomassDeviationWarning(tx, seasonId, input);
                 // Decimal arithmetic avoids binary floating-point drift in revenue and size calculations.
-                const weight = new Prisma.Decimal(input.totalWeightKg);
                 const price =
                     input.pricePerKg == null ? null : new Prisma.Decimal(input.pricePerKg);
                 if (price?.isZero() && !HARVEST_POLICY.deferredPriceEnabled && !HARVEST_POLICY.speciesThresholdsEnabled) {
@@ -432,17 +463,9 @@ const create = async (ownerId, seasonId, body, key) => {
                 }
                 validatePrice(price);
                 const revenue = price == null ? null : weight.mul(price).toDecimalPlaces(2);
-                const size =
-                    quantity === 0n
-                        ? null
-                        : new Prisma.Decimal(quantity.toString()).div(weight).toDecimalPlaces(2);
-                const thresholds = speciesThresholds(season);
-                if (thresholds && size) {
-                    const { min, max } = thresholds.size;
-                    if (size.lt(min) || size.gt(max)) {
-                        throw validationError(M.SIZE_OUT_OF_RANGE(min, max), HARVEST_ERROR_CODE.SIZE_OUT_OF_RANGE);
-                    }
-                }
+                const size = enteredSize ??
+                    new Prisma.Decimal(quantity.toString()).div(weight).toDecimalPlaces(2);
+                if (!enteredSize) validateSpeciesSize(size, season);
                 // Preserve monetary storage limits while rejecting implausible harvest sizes.
                 if (
                     revenue?.gte('10000000000000000') ||

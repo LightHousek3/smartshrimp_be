@@ -459,12 +459,13 @@ const messages = {
     },
 
     HARVEST: {
+        SIZE_REQUIRED: 'Vui lòng nhập cỡ tôm (con/kg) khi ghi thu hoạch.',
         SIZE_WARNING: (size) =>
-            `Cỡ tôm ${size} con/kg nằm ngoài khoảng thường gặp 10–500 con/kg. Kiểm tra lại khối lượng hoặc số con.`,
+            `Cỡ tôm ${size} con/kg nằm ngoài khoảng thường gặp 10–500 con/kg. Kiểm tra lại khối lượng hoặc cỡ tôm.`,
         SIZE_SPECIES_WARNING: (min, max) =>
-            `Cỡ tôm nằm ngoài khoảng thường gặp ${min}–${max} con/kg. Kiểm tra lại khối lượng hoặc số con.`,
+            `Cỡ tôm nằm ngoài khoảng thường gặp ${min}–${max} con/kg. Kiểm tra lại khối lượng hoặc cỡ tôm.`,
         SIZE_OUT_OF_RANGE: (min, max) =>
-            `Cỡ tôm phải từ ${min} đến ${max} con/kg. Kiểm tra lại khối lượng hoặc số con.`,
+            `Cỡ tôm phải từ ${min} đến ${max} con/kg. Kiểm tra lại khối lượng hoặc cỡ tôm.`,
         PRICE_OUT_OF_RANGE:
             'Đơn giá phải từ 10.000 đến 1.000.000 đ/kg, hoặc bằng 0 khi khai rõ không có doanh thu.',
         PRICE_WARNING:
