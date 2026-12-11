@@ -24,30 +24,39 @@ const getBearerToken = (authorization) => {
     return scheme === 'Bearer' && token ? token : null;
 };
 
-const loadActiveAccount = async (token) => {
+const loadActiveSession = async (token) => {
     const decoded = jwt.verify(token, config.jwt.accessSecret);
-    if (decoded.type !== 'access' || !decoded.sub) {
+    if (decoded.type !== 'access' || !decoded.sub || !decoded.sid) {
         throw new jwt.JsonWebTokenError('Invalid access token');
     }
 
-    const account = await prisma.account.findUnique({
-        where: { id: decoded.sub },
-        select: AUTHENTICATED_ACCOUNT_SELECT,
+    const session = await prisma.refreshToken.findUnique({
+        where: { id: decoded.sid },
+        select: {
+            id: true,
+            deviceId: true,
+            expiresAt: true,
+            revokedAt: true,
+            account: { select: AUTHENTICATED_ACCOUNT_SELECT },
+        },
     });
 
-    if (!account) {
+    if (!session || session.account.id !== decoded.sub) {
         throw ApiError.unauthorized(messages.AUTH.UNAUTHORIZED);
     }
 
-    if (account.status === ACCOUNT_STATUS.BLOCKED) {
+    if (session.account.status === ACCOUNT_STATUS.BLOCKED) {
         throw ApiError.forbidden(messages.AUTH.ACCOUNT_BLOCKED);
     }
 
-    if (account.status !== ACCOUNT_STATUS.ACTIVE) {
+    if (session.account.status !== ACCOUNT_STATUS.ACTIVE) {
         throw ApiError.forbidden(messages.AUTH.ACCOUNT_INACTIVE);
     }
 
-    return account;
+    if (session.revokedAt || session.expiresAt <= new Date()) {
+        throw ApiError.unauthorized(messages.AUTH.UNAUTHORIZED);
+    }
+    return session;
 };
 
 const authenticate = async (req, res, next) => {
@@ -57,7 +66,9 @@ const authenticate = async (req, res, next) => {
             throw ApiError.unauthorized(messages.AUTH.UNAUTHORIZED);
         }
 
-        req.account = await loadActiveAccount(token);
+        const session = await loadActiveSession(token);
+        req.account = session.account;
+        req.authSession = { id: session.id, deviceId: session.deviceId };
         next();
     } catch (error) {
         if (error instanceof jwt.TokenExpiredError) {
@@ -90,7 +101,7 @@ const optionalAuth = async (req, res, next) => {
     try {
         const token = getBearerToken(req.headers.authorization);
         if (token) {
-            req.account = await loadActiveAccount(token);
+            req.account = (await loadActiveSession(token)).account;
         }
     } catch (error) {
         // Optional authentication intentionally ignores invalid credentials.
@@ -103,5 +114,5 @@ module.exports = {
     authenticate,
     authorize,
     optionalAuth,
-    loadActiveAccount,
+    loadActiveSession,
 };

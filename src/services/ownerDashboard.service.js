@@ -15,6 +15,7 @@ const {
     DISEASE_CASE_STATUS,
 } = require('../constants');
 const { usableStock, stockInAlertUnit, alertUnit } = require('../utils/inventoryStock');
+const { materialUseCostSource } = require('../utils/materialUseCost');
 
 const DAY_MS = 86400000;
 const MAX_FINANCE_MONTHS = 60;
@@ -353,7 +354,7 @@ const financeRange = ({ period = DASHBOARD_PERIOD.THIS_MONTH, from, to }, now) =
 };
 
 /**
- * Aggregate known harvest revenue and execution-linked receipt-layer costs (BR-127/128).
+ * Aggregate known harvest revenue and execution-linked receipt-layer costs.
  * Lifecycle/status changes must not erase historical income or crop stock-out cost.
  * Parameterized SQL is needed because Prisma has no calendar-month/timezone groupBy and
  * harvest_events already exists in smartshrimp.sql but has no Prisma model. No DB change.
@@ -389,16 +390,8 @@ const getFinance = async (ownerId, query, now = new Date()) => {
             UNION ALL
             SELECT date_trunc('month', e.executed_at AT TIME ZONE 'Asia/Ho_Chi_Minh'),
                    0::numeric, t.total_amount, 0, 0
-            FROM inventory_transactions t
-            JOIN operation_executions e ON t.reference_type = 'operation_execution' AND e.id = t.reference_id
-            JOIN operation_schedules os ON os.id = e.schedule_id AND os.season_id = t.season_id
-            JOIN products pr ON pr.id = t.product_id
-            JOIN aquaculture_seasons s ON s.id = t.season_id
-            JOIN ponds p ON p.id = s.pond_id
-            JOIN farms f ON f.id = p.farm_id CROSS JOIN bounds b
+            ${materialUseCostSource} CROSS JOIN bounds b
             WHERE f.owner_id = ${ownerId}::uuid ${farmFilter}
-              AND pr.farm_id = f.id AND t.transaction_type = 'stock_out'
-              AND (e.actual_product_id IS NULL OR e.actual_product_id = t.product_id)
               AND e.executed_at >= b.from_date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'
               AND e.executed_at < (b.to_date + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'
         )

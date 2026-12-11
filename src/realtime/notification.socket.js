@@ -1,17 +1,18 @@
 const { Server } = require('socket.io');
 const config = require('../config');
 const logger = require('../config/logger');
-const { ACCOUNT_ROLE } = require('../constants');
-const { loadActiveAccount } = require('../middlewares');
+const prisma = require('../config/prisma');
+const { ACCOUNT_ROLE, ACCOUNT_STATUS } = require('../constants');
+const { loadActiveSession } = require('../middlewares');
 const { openNotificationAdapter } = require('./notificationAdapter');
 
 let io;
 let closeAdapter;
 
 /**
- * Use a private room per account so its authenticated sockets receive the same inbox updates.
+ * Address each login separately so revoked sockets stop receiving inbox updates.
  */
-const accountRoom = (accountId) => `account:${accountId}`;
+const sessionRoom = (sessionId) => `session:${sessionId}`;
 const allowedRoles = new Set([
     ACCOUNT_ROLE.TECHNICIAN,
     ACCOUNT_ROLE.EXPERT,
@@ -36,11 +37,11 @@ const attachNotificationSocket = (httpServer) => {
             if (typeof token !== 'string' || !token) {
                 throw new Error('Missing access token');
             }
-            const account = await loadActiveAccount(token);
-            if (!allowedRoles.has(account.role)) {
+            const session = await loadActiveSession(token);
+            if (!allowedRoles.has(session.account.role)) {
                 throw new Error('Role cannot receive notifications');
             }
-            socket.data.accountId = account.id;
+            socket.data.sessionId = session.id;
             next();
         } catch (_) {
             next(new Error('Unauthorized'));
@@ -48,7 +49,7 @@ const attachNotificationSocket = (httpServer) => {
     });
 
     io.on('connection', (socket) => {
-        socket.join(accountRoom(socket.data.accountId));
+        socket.join(sessionRoom(socket.data.sessionId));
     });
 
     return io;
@@ -61,12 +62,24 @@ const closeNotificationAdapter = () => {
 };
 
 /**
- * Deliver an inbox event to the account room on a best-effort basis after persistence.
+ * Deliver persisted inbox events only to sessions that are still active.
  */
-const emitNotification = (accountId, event, payload) => {
-    if (!io) return;
+const emitNotification = async (accountId, event, payload) => {
+    const socketServer = io;
+    if (!socketServer) return;
     try {
-        io.to(accountRoom(accountId)).emit(event, payload);
+        const sessions = await prisma.refreshToken.findMany({
+            where: {
+                accountId,
+                revokedAt: null,
+                expiresAt: { gt: new Date() },
+                account: { status: ACCOUNT_STATUS.ACTIVE },
+            },
+            select: { id: true },
+        });
+        if (sessions.length && io === socketServer) {
+            socketServer.to(sessions.map(({ id }) => sessionRoom(id))).emit(event, payload);
+        }
     } catch (_) {
         // The notification is already persisted; a transport failure must not fail the committed mutation.
         logger.warn('Realtime notification delivery failed; notification remains available via API.');

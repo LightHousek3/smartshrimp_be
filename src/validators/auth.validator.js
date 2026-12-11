@@ -23,7 +23,7 @@ const login = {
     body: Joi.object().keys({
         email,
         password: passwordField({ minimumLength: 1 }),
-        deviceId: Joi.string().uuid({ version: 'uuidv4' }).label('Mã thiết bị').required(),
+        deviceId: Joi.string().uuid({ version: 'uuidv4' }).lowercase().label('Mã thiết bị').required(),
     }),
 };
 

@@ -1,4 +1,4 @@
-const { authenticate, authorize, optionalAuth, loadActiveAccount } = require("./auth.middleware");
+const { authenticate, authorize, optionalAuth, loadActiveSession } = require("./auth.middleware");
 const {
   errorConverter,
   errorHandler,
@@ -12,7 +12,7 @@ module.exports = {
   authenticate,
   authorize,
   optionalAuth,
-  loadActiveAccount,
+  loadActiveSession,
   errorConverter,
   errorHandler,
   notFoundHandler,

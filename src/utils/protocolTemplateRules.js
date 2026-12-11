@@ -1,5 +1,5 @@
 const messages = require('../constants/messages.js');
-const { DoseBasis, OperationType, ProductUnit } = require('@prisma/client');
+const { Prisma, DoseBasis, OperationType, ProductUnit } = require('@prisma/client');
 const ApiError = require('./ApiError');
 
 /** Use the package conversion unit to offer compatible mass or volume dose units. */
@@ -50,10 +50,10 @@ const assertTemplateDose = (item, product, startDay, environment) => {
             messages.EXPERT_PROTOCOL_TEMPLATE.INVALID_DAILY_INCREMENT
         );
     }
-    if (
-        item.doseValue + increment * ((item.endDay ?? startDay) - startDay) >
-        9999999999
-    ) {
+    const finalDose = new Prisma.Decimal(item.doseValue).plus(
+        new Prisma.Decimal(increment).times((item.endDay ?? startDay) - startDay),
+    );
+    if (finalDose.gt('9999999999')) {
         throw ApiError.badRequest(
             messages.EXPERT_PROTOCOL_TEMPLATE.FINAL_DOSE_EXCEEDED
         );
@@ -72,13 +72,16 @@ const assertTemplateDose = (item, product, startDay, environment) => {
         DoseBasis.PERCENT_BIOMASS,
         DoseBasis.PER_KG_BIOMASS,
     ].includes(item.doseBasis);
+    if (biomass && operationType !== OperationType.OTHER && !environment && startDay < 30) {
+        throw ApiError.badRequest(messages.EXPERT_PROTOCOL_TEMPLATE.BIOMASS_BEFORE_DOC_30);
+    }
     if (
         (operationType !== OperationType.OTHER &&
             !(
                 fixed ||
                 (environment
                     ? item.doseBasis === DoseBasis.PER_M3_WATER
-                    : startDay >= 30 && biomass)
+                    : biomass)
             )) ||
         (operationType === OperationType.OTHER && !fixed)
     ) {

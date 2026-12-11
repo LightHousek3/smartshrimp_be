@@ -6,6 +6,7 @@ const { emitNotification } = require('../realtime/notification.socket');
 const { ApiError } = require('../utils');
 const { dateInVietnam } = require('../utils/productionSchedule');
 const { cultureDay } = require('../utils/protocolTimeline');
+const { materialUseCostSource } = require('../utils/materialUseCost');
 const {
     httpStatus,
     messages,
@@ -15,8 +16,6 @@ const {
     PERSONNEL_ROLE,
     SEASON_STATUS,
     POND_STATUS,
-    PRODUCT_CATEGORY,
-    INVENTORY_TRANSACTION_TYPE,
     PROTOCOL_TYPE,
     DISEASE_CASE_STATUS,
 } = require('../constants');
@@ -26,7 +25,6 @@ const seasonWriteOptions = {
     isolationLevel: 'Serializable',
     timeout: config.productionProtocol.requestTransactionTimeoutMs,
 };
-const MaterialCostDecimal = Prisma.Decimal.clone({ precision: 50 });
 const CANCELLABLE_STATUSES = [SEASON_STATUS.PLANNING, SEASON_STATUS.ACTIVE];
 const API_TIMESTAMP_PRECISION_MS = 1;
 const ASSIGNABLE_STATUSES = [SEASON_STATUS.PLANNING, SEASON_STATUS.ACTIVE];
@@ -487,23 +485,15 @@ const getSeasons = async (ownerId, query = {}) => {
  */
 const getSeason = async (seasonId, ownerId) => {
     const season = await findOwnedSeasonDetail(prisma, seasonId, ownerId);
-    // Sum stored stock-out amounts, retaining the price of each consumed lot.
-    const sumCategory = (categories) => {
-        if (!prisma.inventoryTransaction || typeof prisma.inventoryTransaction.aggregate !== 'function') {
-            return Promise.resolve({ _sum: { totalAmount: 0 } });
-        }
-        return prisma.inventoryTransaction.aggregate({
-            where: {
-                seasonId,
-                transactionType: INVENTORY_TRANSACTION_TYPE.STOCK_OUT,
-                product: {
-                    farmId: season.pond.farmId,
-                    category: { in: categories },
-                },
-            },
-            _sum: { totalAmount: true },
-        });
-    };
+    // The three displayed groups cover every material category in one statement.
+    const [costs] = await prisma.$queryRaw(Prisma.sql`
+        SELECT COALESCE(SUM(t.total_amount) FILTER (WHERE pr.category = 'feed'), 0) AS feed,
+               COALESCE(SUM(t.total_amount) FILTER (WHERE pr.category = 'medicine'), 0) AS medicine,
+               COALESCE(SUM(t.total_amount) FILTER (WHERE pr.category NOT IN ('feed', 'medicine')), 0) AS environment,
+               COALESCE(SUM(t.total_amount), 0) AS total
+        ${materialUseCostSource}
+        WHERE s.id = ${seasonId}::uuid AND f.owner_id = ${ownerId}::uuid
+    `);
     const readOperationalMetrics = () => {
         if (!prisma.seasonOperationalMetrics || typeof prisma.seasonOperationalMetrics.findUnique !== 'function') {
             return Promise.resolve(null);
@@ -513,24 +503,7 @@ const getSeason = async (seasonId, ownerId) => {
             select: { estimatedFcr: true },
         });
     };
-    // All categories must describe the same snapshot during concurrent stock-outs.
-    const amountsPromises = [
-        sumCategory([PRODUCT_CATEGORY.FEED]),
-        sumCategory([PRODUCT_CATEGORY.MEDICINE]),
-        sumCategory([PRODUCT_CATEGORY.MINERAL, PRODUCT_CATEGORY.CHEMICAL]),
-    ];
-    let amounts;
-    try {
-        amounts = await prisma.$transaction(amountsPromises, {
-            isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
-        });
-    } catch {
-        amounts = await Promise.all(amountsPromises);
-    }
     const operationalMetrics = await readOperationalMetrics();
-    const [feed, medicine, environment] = amounts.map(
-        (result) => new MaterialCostDecimal(result._sum.totalAmount ?? 0),
-    );
     return {
         ...normalizeSeasonDetail(season),
         estimatedFcr:
@@ -539,10 +512,10 @@ const getSeason = async (seasonId, ownerId) => {
                 : Number(operationalMetrics.estimatedFcr),
         materialCosts: {
             currency: 'VND',
-            feed: feed.toFixed(2),
-            medicine: medicine.toFixed(2),
-            environment: environment.toFixed(2),
-            total: feed.plus(medicine).plus(environment).toFixed(2),
+            feed: costs.feed.toFixed(2),
+            medicine: costs.medicine.toFixed(2),
+            environment: costs.environment.toFixed(2),
+            total: costs.total.toFixed(2),
         },
     };
 };
@@ -616,7 +589,8 @@ const mapWriteError = (error) => {
     if (error.code === 'P2003') {
         throw new ApiError(httpStatus.NOT_FOUND, messages.SEASON.POND_NOT_FOUND);
     }
-    if (error.code === 'P2034') {
+    if (error.code === 'P2034' ||
+        (error.code === 'P2010' && ['40001', '40P01'].includes(error.meta?.code))) {
         throw new ApiError(httpStatus.CONFLICT, messages.SEASON.CHANGE_CONFLICT);
     }
     throw error;
@@ -630,6 +604,12 @@ const createSeason = async (seasonData, ownerId) => {
     try {
         const season = await prisma.$transaction(
             async (transaction) => {
+                // Coordinate with the Admin check that an Owner has no open seasons.
+                const [owner] = await transaction.$queryRaw`SELECT id FROM accounts
+                    WHERE id = ${ownerId}::uuid AND role = 'farm_owner' AND status = 'active'
+                    FOR SHARE`;
+                if (!owner) throw ApiError.forbidden(messages.AUTH.ACCOUNT_INACTIVE);
+
                 const pond = await transaction.pond.findFirst({
                     where: {
                         id: seasonData.pondId,
@@ -690,6 +670,7 @@ const buildAssignmentNotificationContent = (role, seasonName) => {
  * Require an active account with the requested role managed by the same owner.
  */
 const requireEligiblePersonnel = async (client, accountId, role, ownerId) => {
+    await client.$queryRaw`SELECT id FROM accounts WHERE id = ${accountId}::uuid FOR SHARE`;
     const account = await client.account.findFirst({
         where: {
             id: accountId,
@@ -710,7 +691,8 @@ const requireEligiblePersonnel = async (client, accountId, role, ownerId) => {
  */
 const mapPersonnelAssignmentWriteError = (error, conflictMessage) => {
     if (error instanceof ApiError) throw error;
-    if (error.code === 'P2002' || error.code === 'P2003' || error.code === 'P2034') {
+    if (['P2002', 'P2003', 'P2034'].includes(error.code) ||
+        (error.code === 'P2010' && ['40001', '40P01'].includes(error.meta?.code))) {
         throw new ApiError(httpStatus.CONFLICT, conflictMessage);
     }
     throw error;
@@ -720,6 +702,10 @@ const mapPersonnelAssignmentWriteError = (error, conflictMessage) => {
  * Check ownership and restrict staffing changes to assignable season states.
  */
 const requireAssignableSeason = async (client, seasonId, ownerId) => {
+    // Serialize staffing changes with harvest, cancellation and observation writes.
+    await client.$queryRaw`SELECT s.id FROM aquaculture_seasons s
+        JOIN ponds p ON p.id = s.pond_id JOIN farms f ON f.id = p.farm_id
+        WHERE s.id = ${seasonId}::uuid AND f.owner_id = ${ownerId}::uuid FOR UPDATE OF s`;
     const season = await findOwnedSeason(client, seasonId, ownerId, {
         id: true,
         name: true,
