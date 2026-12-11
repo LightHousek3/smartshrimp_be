@@ -1,5 +1,5 @@
 const { profileService } = require('../services');
-const { asyncHandler, ResponseHandler, setRefreshTokenCookie } = require('../utils');
+const { ApiError, asyncHandler, ResponseHandler, setRefreshTokenCookie } = require('../utils');
 const { messages } = require('../constants');
 
 /**
@@ -34,11 +34,14 @@ const updateProfile = asyncHandler(async (req, res) => {
  */
 const changePassword = asyncHandler(async (req, res) => {
     const { currentPassword, newPassword, deviceId } = req.body;
+    if (deviceId !== req.authSession.deviceId) {
+        throw ApiError.badRequest(messages.PROFILE.DEVICE_MISMATCH);
+    }
     const { account, tokens } = await profileService.changePassword(
         req.account.id,
         currentPassword,
         newPassword,
-        deviceId,
+        req.authSession,
     );
 
     setRefreshTokenCookie(res, tokens.refreshToken);

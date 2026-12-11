@@ -1,27 +1,43 @@
 /** Shared population accounting for harvests and derived shrimp-health estimates. */
 const { Prisma } = require('@prisma/client');
-const { isWeightSample } = require('../utils/biomassSource');
 
 /**
- * Calculate available population from stocking or the last recorded harvest remainder.
- * Preserve the saved remainder from older harvests with a manual correction.
- * Legacy tied harvests use the conservative minimum; health ties follow creation order.
+ * Count actual removals as of the observation instead of reusing partial-harvest snapshots.
+ * A legacy manual remainder or a harvest with incomplete counts is the last usable baseline.
  */
 const populationAvailable = (season, at, through = null) => Prisma.sql`(SELECT
-    CASE WHEN capacity < 0 THEN 0 ELSE capacity END FROM (SELECT
-        CASE WHEN h.id IS NULL THEN ${season.initialQuantity}::bigint
-            WHEN h.harvest_type = 'final' THEN 0
-            ELSE h.estimated_remaining_count END
-        - (SELECT coalesce(sum(l.mortality_count), 0) FROM shrimp_health_logs l
-            WHERE l.season_id = ${season.id}::uuid AND l.is_voided = false AND l.recorded_at <= ${at}
-                ${through ? Prisma.sql`AND (l.recorded_at < ${at} OR
-                    (l.created_at, l.id) <= (${through.createdAt}, ${through.id}))` : Prisma.empty}
-                AND (h.id IS NULL OR l.recorded_at > h.harvested_at)) AS capacity
-        FROM (SELECT 1) anchor LEFT JOIN LATERAL (
-            SELECT id, harvest_type, harvested_at, estimated_remaining_count FROM harvest_events
-            WHERE season_id = ${season.id}::uuid AND harvested_at <= ${at}
-            ORDER BY harvested_at DESC, estimated_remaining_count ASC NULLS LAST, id DESC LIMIT 1
-        ) h ON true) population)`;
+    CASE WHEN removed.finalized THEN 0
+         WHEN available.count < 0 THEN 0
+         ELSE available.count END
+    FROM (SELECT ${season.initialQuantity}::bigint AS initial_count) stocking
+    LEFT JOIN LATERAL (
+        SELECT h.harvested_at, h.estimated_remaining_count
+        FROM harvest_events h
+        WHERE h.season_id = ${season.id}::uuid AND h.harvested_at <= ${at}
+          AND h.harvest_type = 'partial'
+          AND (stocking.initial_count IS NULL OR h.quantity_count IS NULL OR nullif(btrim(h.variance_reason), '') IS NOT NULL)
+        ORDER BY h.harvested_at DESC, h.estimated_remaining_count ASC NULLS LAST, h.id DESC
+        LIMIT 1
+    ) baseline ON true
+    CROSS JOIN LATERAL (
+        SELECT coalesce(sum(h.quantity_count) FILTER (WHERE h.harvest_type = 'partial'), 0) AS harvested,
+               coalesce(bool_or(h.harvest_type = 'final'), false) AS finalized
+        FROM harvest_events h
+        WHERE h.season_id = ${season.id}::uuid AND h.harvested_at <= ${at}
+          AND (baseline.harvested_at IS NULL OR h.harvested_at > baseline.harvested_at OR h.harvest_type = 'final')
+    ) removed
+    CROSS JOIN LATERAL (
+        SELECT coalesce(sum(l.mortality_count), 0) AS count
+        FROM shrimp_health_logs l
+        WHERE l.season_id = ${season.id}::uuid AND NOT l.is_voided AND l.recorded_at <= ${at}
+          AND (baseline.harvested_at IS NULL OR l.recorded_at > baseline.harvested_at)
+          ${through ? Prisma.sql`AND (l.recorded_at < ${at} OR
+              (l.created_at, l.id) <= (${through.createdAt}, ${through.id}))` : Prisma.empty}
+    ) mortality
+    CROSS JOIN LATERAL (
+        SELECT coalesce(baseline.estimated_remaining_count, stocking.initial_count)
+             - removed.harvested - mortality.count AS count
+    ) available)`;
 
 
 /** Read the live-population reference at an observation time using the caller's snapshot. */
@@ -32,38 +48,32 @@ const availableAt = async (client, season, at) => {
 
 /** Recompute derived health facts without carrying a pre-harvest estimate past a harvest. */
 const recalculateHealthPopulations = async (tx, season) => {
-    const logs = await tx.shrimpHealthLog.findMany({
-        where: { seasonId: season.id, isVoided: false },
-        orderBy: [{ recordedAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+    const recordedPopulation = populationAvailable(season, Prisma.sql`health.recorded_at`, {
+        createdAt: Prisma.sql`health.created_at`,
+        id: Prisma.sql`health.id`,
     });
-    if (!logs.length) return;
-    const populations = await tx.$queryRaw(Prisma.sql`SELECT health.id,
-        ${populationAvailable(season, Prisma.sql`health.recorded_at`, {
-        createdAt: Prisma.sql`health.created_at`, id: Prisma.sql`health.id`,
-    })} AS available
-        FROM shrimp_health_logs health WHERE health.season_id = ${season.id}::uuid AND health.is_voided = false`);
-    const byId = new Map(populations.map(row => [row.id, row.available]));
-    for (const log of logs) {
-        const available = byId.get(log.id);
-        // Unknown stocking/harvest data cannot justify overwriting a manually supplied estimate.
-        if (available == null) continue;
-        const population = BigInt(available);
-        const populationChanged = log.estimatedPopulation == null || BigInt(log.estimatedPopulation) !== population;
-        // Preserve old estimates without treating them as new weighings.
-        const biomass = isWeightSample(log)
-            ? new Prisma.Decimal(population.toString()).mul(log.avgWeightG).div(1000).toDecimalPlaces(3)
-            : log.estimatedBiomassKg;
-        const biomassChanged = biomass == null || log.estimatedBiomassKg == null
-            ? (biomass ?? null) !== (log.estimatedBiomassKg ?? null)
-            : !new Prisma.Decimal(biomass).eq(log.estimatedBiomassKg);
-
-        if (populationChanged || biomassChanged) {
-            await tx.shrimpHealthLog.update({
-                where: { id: log.id },
-                data: { estimatedPopulation: population, estimatedBiomassKg: biomass },
-            });
-        }
-    }
+    // Update all affected estimates in one statement while the caller holds the season lock.
+    await tx.$executeRaw(Prisma.sql`
+        WITH populations AS MATERIALIZED (
+            SELECT health.id, health.sample_size, health.avg_weight_g, health.estimated_biomass_kg,
+                ${recordedPopulation} AS available
+            FROM shrimp_health_logs health
+            WHERE health.season_id = ${season.id}::uuid AND NOT health.is_voided
+        ), estimates AS (
+            SELECT id, available,
+                CASE WHEN sample_size > 0 AND avg_weight_g > 0
+                     THEN round(available * avg_weight_g / 1000.0, 3)
+                     ELSE estimated_biomass_kg END AS biomass
+            FROM populations
+            WHERE available IS NOT NULL
+        )
+        UPDATE shrimp_health_logs health
+        SET estimated_population = estimates.available, estimated_biomass_kg = estimates.biomass
+        FROM estimates
+        WHERE health.id = estimates.id
+          AND (health.estimated_population IS DISTINCT FROM estimates.available
+               OR health.estimated_biomass_kg IS DISTINCT FROM estimates.biomass)
+    `);
 };
 
 module.exports = { populationAvailable, availableAt, recalculateHealthPopulations };

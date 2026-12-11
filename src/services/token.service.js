@@ -27,11 +27,12 @@ const PUBLIC_ACCOUNT_SELECT = {
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
 /**
- * Sign a short-lived access credential with the account ID and role.
+ * Bind access credentials to the session that owns their refresh token.
  */
-const generateAccessToken = (account) => {
+const generateAccessToken = (account, sessionId) => {
     const payload = {
         sub: account.id,
+        sid: sessionId,
         role: account.role,
         type: 'access',
     };
@@ -42,13 +43,13 @@ const generateAccessToken = (account) => {
 };
 
 /**
- * Generate and persist a refresh token. Passing a transaction client lets the
- * caller make token creation atomic with other account updates.
+ * Rotate the refresh credential without changing the device session or its push registration.
  */
-const generateRefreshToken = async (account, deviceId, database = prisma, pushSession) => {
+const issueCredentials = (account, deviceId, sessionId) => {
     const payload = {
         sub: account.id,
         type: 'refresh',
+        sid: sessionId,
         deviceId,
         jti: crypto.randomUUID(),
     };
@@ -56,8 +57,16 @@ const generateRefreshToken = async (account, deviceId, database = prisma, pushSe
         expiresIn: config.jwt.refreshExpiration,
     });
     const decoded = jwt.decode(token);
-    const now = new Date();
+    return {
+        tokens: { accessToken: generateAccessToken(account, sessionId), refreshToken: token },
+        credential: { tokenHash: hashToken(token), expiresAt: new Date(decoded.exp * 1000) },
+    };
+};
 
+/** Create a new device session atomically with login or password changes. */
+const generateAuthTokens = async (account, deviceId, database, pushRegistration) => {
+    const sessionId = crypto.randomUUID();
+    const { tokens, credential } = issueCredentials(account, deviceId, sessionId);
     // One active session per account/device; old rows are retained for traceability.
     await database.refreshToken.updateMany({
         where: {
@@ -65,37 +74,20 @@ const generateRefreshToken = async (account, deviceId, database = prisma, pushSe
             deviceId,
             revokedAt: null,
         },
-        data: { revokedAt: now },
+        data: { revokedAt: new Date() },
     });
 
     await database.refreshToken.create({
         data: {
+            id: sessionId,
             accountId: account.id,
-            tokenHash: hashToken(token),
             deviceId,
-            expiresAt: new Date(decoded.exp * 1000),
-            // Rotation changes session credentials, not the installation's push registration.
-            ...(pushSession?.pushToken
-                ? {
-                      pushToken: pushSession.pushToken,
-                      pushPlatform: pushSession.pushPlatform,
-                      pushTokenUpdatedAt: pushSession.pushTokenUpdatedAt,
-                  }
-                : {}),
+            ...credential,
+            ...pushRegistration,
         },
     });
 
-    return token;
-};
-
-/**
- * Issue access and refresh credentials while keeping refresh persistence in the caller's transaction
- * when supplied.
- */
-const generateAuthTokens = async (account, deviceId, database = prisma, pushSession) => {
-    const accessToken = generateAccessToken(account);
-    const refreshToken = await generateRefreshToken(account, deviceId, database, pushSession);
-    return { accessToken, refreshToken };
+    return tokens;
 };
 
 /**
@@ -110,7 +102,7 @@ const refreshAuthTokens = async (refreshToken) => {
     try {
         decoded = jwt.verify(refreshToken, config.jwt.refreshSecret);
     } catch (error) {
-        if (error instanceof jwt.JsonWebTokenError || error instanceof jwt.TokenExpiredError) {
+        if (error instanceof jwt.JsonWebTokenError) {
             throw new ApiError(httpStatus.UNAUTHORIZED, messages.AUTH.INVALID_REFRESH_TOKEN);
         }
         throw error;
@@ -121,60 +113,54 @@ const refreshAuthTokens = async (refreshToken) => {
     }
 
     const tokenHash = hashToken(refreshToken);
-    const now = new Date();
-
-    return prisma.$transaction(async (transaction) => {
-        const storedToken = await transaction.refreshToken.findUnique({
-            where: { tokenHash },
-        });
-
-        if (
-            !storedToken ||
-            storedToken.accountId !== decoded.sub ||
-            storedToken.deviceId !== decoded.deviceId ||
-            storedToken.revokedAt ||
-            storedToken.expiresAt <= now
-        ) {
-            throw new ApiError(httpStatus.UNAUTHORIZED, messages.AUTH.INVALID_REFRESH_TOKEN);
-        }
-
-        const account = await transaction.account.findUnique({
-            where: { id: decoded.sub },
-            select: PUBLIC_ACCOUNT_SELECT,
-        });
-
-        if (!account || account.status !== ACCOUNT_STATUS.ACTIVE) {
-            throw new ApiError(httpStatus.UNAUTHORIZED, messages.AUTH.UNAUTHORIZED);
-        }
-
-        const revokeResult = await transaction.refreshToken.updateMany({
-            where: { id: storedToken.id, revokedAt: null, expiresAt: { gt: now } },
-            data: { revokedAt: now },
-        });
-
-        if (revokeResult.count !== 1) {
-            throw new ApiError(httpStatus.UNAUTHORIZED, messages.AUTH.INVALID_REFRESH_TOKEN);
-        }
-
-        const tokens = await generateAuthTokens(
-            account,
-            storedToken.deviceId,
-            transaction,
-            storedToken,
-        );
-        return { ...tokens, account };
+    // The hash lookup also upgrades refresh credentials issued before session IDs were embedded.
+    const session = await prisma.refreshToken.findUnique({
+        where: { tokenHash },
+        include: { account: { select: PUBLIC_ACCOUNT_SELECT } },
     });
+    if (
+        !session || session.accountId !== decoded.sub ||
+        session.deviceId !== decoded.deviceId.toLowerCase() ||
+        (decoded.sid && session.id !== decoded.sid) || session.revokedAt ||
+        session.expiresAt <= new Date() || session.account.status !== ACCOUNT_STATUS.ACTIVE
+    ) {
+        throw ApiError.unauthorized(messages.AUTH.INVALID_REFRESH_TOKEN);
+    }
+
+    const { tokens, credential } = issueCredentials(session.account, session.deviceId, session.id);
+    const result = await prisma.refreshToken.updateMany({
+        where: {
+            id: session.id,
+            tokenHash,
+            revokedAt: null,
+            expiresAt: { gt: new Date() },
+            account: { status: ACCOUNT_STATUS.ACTIVE },
+        },
+        data: credential,
+    });
+    if (result.count !== 1) throw ApiError.unauthorized(messages.AUTH.INVALID_REFRESH_TOKEN);
+    return { ...tokens, account: session.account };
 };
 
 /**
- * Revoke the refresh token matching the given value.
- * Deliberately idempotent: unknown or already-revoked tokens resolve
- * successfully (the caller treats them as logged out), so updateMany is
- * used instead of update to avoid throwing P2025 on a stale token.
+ * Revoke the same login session even when a concurrent refresh has changed its token hash.
  */
 const revokeRefreshToken = async (refreshToken) => {
+    let decoded;
+    try {
+        decoded = jwt.verify(refreshToken, config.jwt.refreshSecret);
+    } catch (error) {
+        if (error instanceof jwt.JsonWebTokenError) return;
+        throw error;
+    }
+    if (decoded.type !== 'refresh' || !decoded.sub || !decoded.deviceId) return;
     await prisma.refreshToken.updateMany({
-        where: { tokenHash: hashToken(refreshToken), revokedAt: null },
+        where: {
+            ...(decoded.sid ? { id: decoded.sid } : { tokenHash: hashToken(refreshToken) }),
+            accountId: decoded.sub,
+            deviceId: decoded.deviceId.toLowerCase(),
+            revokedAt: null,
+        },
         data: { revokedAt: new Date() },
     });
 };
@@ -191,8 +177,6 @@ const revokeAllAccountTokens = async (accountId, database = prisma) => {
 };
 
 module.exports = {
-    generateAccessToken,
-    generateRefreshToken,
     generateAuthTokens,
     refreshAuthTokens,
     revokeRefreshToken,

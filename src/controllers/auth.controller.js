@@ -7,6 +7,7 @@ const {
 } = require('../utils');
 const { messages, VERIFICATION_PURPOSE } = require('../constants');
 const config = require('../config');
+const logger = require('../config/logger');
 
 /**
  * POST /auth/login
@@ -68,13 +69,17 @@ const refreshTokens = asyncHandler(async (req, res) => {
     });
 });
 
-/**
- * POST /auth/activation/request-otp
- */
-const requestActivationOtp = asyncHandler(async (req, res) => {
-    await verificationService.requestOtp(req.body.email, VERIFICATION_PURPOSE.ACCOUNT_ACTIVATION);
+/** Acknowledge requests before looking up an account or contacting the email provider. */
+const requestOtp = (purpose) => asyncHandler(async (req, res) => {
     ResponseHandler.success(res, { message: messages.AUTH.OTP_SENT });
+    try {
+        await verificationService.requestOtp(req.body.email, purpose);
+    } catch (_) {
+        logger.error('Unable to issue verification code', { purpose });
+    }
 });
+
+const requestActivationOtp = requestOtp(VERIFICATION_PURPOSE.ACCOUNT_ACTIVATION);
 
 /**
  * POST /auth/activation/verify-otp
@@ -102,10 +107,7 @@ const activateAccount = asyncHandler(async (req, res) => {
 /**
  * POST /auth/forgot-password/request-otp
  */
-const requestPasswordResetOtp = asyncHandler(async (req, res) => {
-    await verificationService.requestOtp(req.body.email, VERIFICATION_PURPOSE.PASSWORD_RESET);
-    ResponseHandler.success(res, { message: messages.AUTH.OTP_SENT });
-});
+const requestPasswordResetOtp = requestOtp(VERIFICATION_PURPOSE.PASSWORD_RESET);
 
 /**
  * POST /auth/forgot-password/verify-otp

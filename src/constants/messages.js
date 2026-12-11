@@ -82,12 +82,16 @@ const messages = {
         DELETE_CONFLICT: 'Mẫu vừa thay đổi hoặc đã được tham chiếu.',
         OPERATION_REQUIRED: 'Phải chọn loại hoạt động của hạng mục.',
         INVALID_DOSE: 'Liều mỗi lần phải lớn hơn 0 và không vượt giới hạn lưu trữ.',
-        INVALID_DAILY_INCREMENT: 'Tăng đều chỉ dùng cho thức ăn liều cố định trong DOC 1–29.',
+        INVALID_DAILY_INCREMENT:
+            'Mức tăng phải từ 0 trở lên và chỉ áp dụng cho thức ăn liều cố định tính bằng g hoặc kg, dùng hằng ngày.',
+        DAILY_INCREMENT_GAP: 'Thức ăn có tăng liều hằng ngày phải áp dụng vào các ngày liên tiếp.',
         FINAL_DOSE_EXCEEDED: 'Liều cuối giai đoạn vượt giới hạn.',
         INCOMPATIBLE_OPERATION_ROUTE:
             'Loại hoạt động không phù hợp với cữ ăn hoặc xử lý môi trường.',
         DOC_DOSING_RULE:
             'DOC 1–29 dùng liều cữ cố định; theo sinh khối từ DOC 30. Xử lý nước dùng cố định hoặc theo m³.',
+        BIOMASS_BEFORE_DOC_30:
+            'Chỉ dùng liều theo sinh khối từ ngày nuôi DOC 30. Nếu vật tư được dùng cả trước và từ DOC 30, hãy tách phần trước DOC 30 thành liều cố định.',
         INCOMPATIBLE_DOSE_UNIT:
             'Đơn vị liều không tương thích quy cách vật tư hoặc tỷ lệ sinh khối không hợp lệ.',
         INVALID_STAGE: 'Giai đoạn phải theo thứ tự, không chồng lấn và có ít nhất một hoạt động.',
@@ -188,19 +192,14 @@ const messages = {
         ACCESS_TOKEN_EXPIRED: 'Phiên truy cập đã hết hạn. Vui lòng đăng nhập lại',
         UNAUTHORIZED: 'Bạn chưa đăng nhập hoặc phiên đăng nhập không hợp lệ',
         FORBIDDEN: 'Bạn không có quyền thực hiện thao tác này',
-        RESEND_TOO_SOON: 'Vui lòng đợi 60 giây trước khi yêu cầu mã OTP mới',
-        OTP_SENT: 'Nếu email hợp lệ, mã OTP đã được gửi',
+        OTP_SENT: 'Nếu yêu cầu hợp lệ, mã OTP sẽ được gửi qua email.',
         OTP_VERIFIED: 'Xác thực OTP thành công',
-        INVALID_OTP: 'Mã OTP không hợp lệ',
-        OTP_EXPIRED: 'Mã OTP đã hết hạn. Vui lòng yêu cầu mã mới',
-        OTP_ATTEMPTS_EXCEEDED:
-            'Mã OTP đã bị vô hiệu hóa do nhập sai quá nhiều lần. Vui lòng yêu cầu mã mới',
+        INVALID_OTP: 'Mã OTP không hợp lệ hoặc đã hết hạn. Vui lòng kiểm tra mã hoặc yêu cầu mã mới.',
         INVALID_ACTION_TOKEN: 'Phiên xác thực không hợp lệ hoặc đã hết hạn',
         ACCOUNT_ALREADY_ACTIVATED: 'Tài khoản đã được kích hoạt. Vui lòng đăng nhập.',
         VERIFICATION_CONFLICT: 'Yêu cầu xác thực đang được xử lý. Vui lòng thử lại',
         ACTIVATION_SUCCESS: 'Kích hoạt tài khoản thành công',
         PASSWORD_RESET_SUCCESS: 'Đặt lại mật khẩu thành công',
-        EMAIL_DELIVERY_FAILED: 'Không thể gửi email xác thực. Vui lòng thử lại sau',
     },
 
     // Profile
@@ -211,6 +210,7 @@ const messages = {
         NOT_FOUND: 'Không tìm thấy hồ sơ cá nhân',
         CURRENT_PASSWORD_INCORRECT: 'Mật khẩu hiện tại không chính xác',
         PASSWORD_REUSE_NOT_ALLOWED: 'Mật khẩu mới không được trùng với mật khẩu hiện tại',
+        DEVICE_MISMATCH: 'Thiết bị không khớp với phiên đăng nhập hiện tại.',
         UPDATE_CONFLICT: 'Hồ sơ đã thay đổi. Vui lòng tải lại và thử lại',
     },
 
@@ -459,12 +459,13 @@ const messages = {
     },
 
     HARVEST: {
+        SIZE_REQUIRED: 'Vui lòng nhập cỡ tôm (con/kg) khi ghi thu hoạch.',
         SIZE_WARNING: (size) =>
-            `Cỡ tôm ${size} con/kg nằm ngoài khoảng thường gặp 10–500 con/kg. Kiểm tra lại khối lượng hoặc số con.`,
+            `Cỡ tôm ${size} con/kg nằm ngoài khoảng thường gặp 10–500 con/kg. Kiểm tra lại khối lượng hoặc cỡ tôm.`,
         SIZE_SPECIES_WARNING: (min, max) =>
-            `Cỡ tôm nằm ngoài khoảng thường gặp ${min}–${max} con/kg. Kiểm tra lại khối lượng hoặc số con.`,
+            `Cỡ tôm nằm ngoài khoảng thường gặp ${min}–${max} con/kg. Kiểm tra lại khối lượng hoặc cỡ tôm.`,
         SIZE_OUT_OF_RANGE: (min, max) =>
-            `Cỡ tôm phải từ ${min} đến ${max} con/kg. Kiểm tra lại khối lượng hoặc số con.`,
+            `Cỡ tôm phải từ ${min} đến ${max} con/kg. Kiểm tra lại khối lượng hoặc cỡ tôm.`,
         PRICE_OUT_OF_RANGE:
             'Đơn giá phải từ 10.000 đến 1.000.000 đ/kg, hoặc bằng 0 khi khai rõ không có doanh thu.',
         PRICE_WARNING:
@@ -499,6 +500,8 @@ const messages = {
         INVALID_QUANTITY: 'Sản lượng hoặc số lượng thu hoạch không hợp lệ.',
         INVALID_TIME:
             'Thời điểm thu hoạch phải từ ngày thả giống, muộn hơn lần thu gần nhất và không ở tương lai.',
+        FINAL_BEFORE_MATERIAL_USE:
+            'Đã có lần sử dụng vật tư sau thời điểm đã chọn. Hãy kiểm tra giờ thu hoạch cuối và các lần thực dùng.',
         INVALID_CURSOR: 'Con trỏ phân trang không hợp lệ.',
         KEY_CONFLICT: 'Khóa ghi nhận đã được sử dụng cho dữ liệu khác.',
         LIST: 'Đã tải danh sách thu hoạch.',
@@ -625,8 +628,6 @@ const messages = {
             'Mẫu đã thay đổi hoặc chưa có phiên bản nguồn hợp lệ. Vui lòng nạp lại mẫu.',
         APPLICATION_DAYS:
             'Ngày áp dụng và mốc lặp phải nằm trong giai đoạn; không thay đổi mốc gốc khi chia lịch.',
-        DAILY_INCREMENT:
-            'Tăng liều chỉ dùng cho thức ăn liều cố định, mỗi ngày, trong DOC 1–29; liều cuối không được vượt giới hạn.',
         MATERIAL_UNRESOLVED:
             'Cần chọn vật tư đủ điều kiện trong danh mục cho tất cả đề xuất trước khi phê duyệt.',
         MATERIAL_CHANGED:

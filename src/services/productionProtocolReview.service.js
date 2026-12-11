@@ -45,12 +45,12 @@ const materialSelect = {
 
 /** Reject materials outside the farm or dose routes incompatible with the prescription. */
 const assertOperationalMaterial = (product, item, farmId, ownerId, protocol = {}) => {
+    // Supplier inactivation blocks new supplier transactions, while existing stock keeps its approved provenance.
     if (
         !product ||
         product.status !== PRODUCT_STATUS.ACTIVE ||
         product.farmId !== farmId ||
         !product.manufacturer ||
-        product.manufacturer.status !== 'active' ||
         product.manufacturer.ownerId !== ownerId ||
         !['MANUFACTURER', 'BOTH'].includes(product.manufacturer.supplierType)
     ) {
@@ -70,17 +70,28 @@ const assertOperationalMaterial = (product, item, farmId, ownerId, protocol = {}
     ) {
         throw ApiError.badRequest(messages.PRODUCTION_PROTOCOL.UNIT);
     }
-    const firstDoc =
-        protocol.protocolType === 'TREATMENT' && protocol.treatmentStartAt
-            ? cultureDay(protocol.season.stockingDate, protocol.treatmentStartAt) +
-              item.startDayOffset -
-              1
-            : item.startDayOffset;
+    const { firstOccurrence, lastOccurrence } = structure.occurrenceBounds(
+        item.startDayOffset,
+        item.endDayOffset,
+        item.recurrenceAnchorDay ?? item.startDayOffset,
+        item.repeatIntervalDays ?? 1,
+    );
+    if (firstOccurrence > lastOccurrence) {
+        throw ApiError.badRequest(messages.PRODUCTION_PROTOCOL.APPLICATION_DAYS);
+    }
+    let firstDoc = firstOccurrence;
+    if (protocol.protocolType === 'TREATMENT') {
+        if (protocol.treatmentStartAt && protocol.season?.stockingDate) {
+            firstDoc += cultureDay(protocol.season.stockingDate, protocol.treatmentStartAt) - 1;
+        } else if (['PER_KG_BIOMASS', 'PERCENT_BIOMASS'].includes(item.doseBasis)) {
+            throw ApiError.badRequest(messages.TREATMENT_PROTOCOL.START_REQUIRED);
+        }
+    }
     assertTemplateDose(
         {
             ...item,
-            doseValue: Number(item.doseValue),
-            endDay: firstDoc + item.endDayOffset - item.startDayOffset,
+            doseValue: Number(structure.doseAtDay(item, firstOccurrence)),
+            endDay: firstDoc + lastOccurrence - firstOccurrence,
             dailyDoseIncrement: Number(item.dailyDoseIncrement ?? 0),
         },
         product,

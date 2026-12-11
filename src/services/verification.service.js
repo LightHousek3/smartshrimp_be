@@ -6,7 +6,8 @@ const logger = require('../config/logger');
 const emailService = require('./email.service');
 const tokenService = require('./token.service');
 const { emitNotification } = require('../realtime/notification.socket');
-const { ACCOUNT_STATUS, VERIFICATION_PURPOSE, NOTIFICATION_TYPE } = require('../constants');
+const { ACCOUNT_STATUS, VERIFICATION_PURPOSE, NOTIFICATION_TYPE, messages } = require('../constants');
+const { ApiError } = require('../utils');
 const { VERIFICATION_ROLES, createAuthError, accountStateError } = require('../utils/authPolicy');
 const authTransaction = require('../utils/authTransaction');
 
@@ -53,8 +54,12 @@ const requestOtp = async (email, purpose) => {
         if (!account || !VERIFICATION_ROLES.includes(account.role)) return null;
         const now = new Date();
         const where = activeChallengeWhere(account.id, purpose);
-        const current = await transaction.emailVerificationChallenge.findFirst({ where });
-        if (current?.resendAvailableAt > now) return null;
+        // Exhausting or consuming a code cannot shorten its resend interval.
+        const coolingDown = await transaction.emailVerificationChallenge.findFirst({
+            where: { accountId: account.id, purpose, resendAvailableAt: { gt: now } },
+            select: { id: true },
+        });
+        if (coolingDown) return null;
         await transaction.emailVerificationChallenge.updateMany({
             where,
             data: { supersededAt: now },
@@ -99,25 +104,21 @@ const verifyOtp = async (email, code, purpose) => {
     const outcome = await authTransaction(async (transaction) => {
         const account = await transaction.account.findUnique({ where: { email } });
         if (!account || !VERIFICATION_ROLES.includes(account.role)) {
-            return { error: createAuthError('INVALID_OTP') };
+            return null;
         }
         const now = new Date();
         const challenge = await transaction.emailVerificationChallenge.findFirst({
             where: activeChallengeWhere(account.id, purpose),
         });
-        if (!challenge || challenge.verifiedAt) return { error: createAuthError('INVALID_OTP') };
+        if (!challenge || challenge.verifiedAt) return null;
         const invalidate = () =>
             transaction.emailVerificationChallenge.updateMany({
                 where: { id: challenge.id, consumedAt: null, supersededAt: null },
                 data: { supersededAt: now },
             });
-        if (challenge.expiresAt <= now) {
+        if (challenge.expiresAt <= now || challenge.failedAttempts >= MAX_FAILED_ATTEMPTS) {
             await invalidate();
-            return { error: createAuthError('OTP_EXPIRED') };
-        }
-        if (challenge.failedAttempts >= MAX_FAILED_ATTEMPTS) {
-            await invalidate();
-            return { error: createAuthError('OTP_ATTEMPTS_EXCEEDED') };
+            return null;
         }
         if (!matchesHash(challenge.codeHash, hashOtp(code))) {
             const attempts = challenge.failedAttempts + 1;
@@ -128,17 +129,12 @@ const verifyOtp = async (email, code, purpose) => {
                     ...(attempts >= MAX_FAILED_ATTEMPTS ? { supersededAt: now } : {}),
                 },
             });
-            // Return instead of throwing so failed attempts are committed.
-            return {
-                error: createAuthError(
-                    attempts >= MAX_FAILED_ATTEMPTS ? 'OTP_ATTEMPTS_EXCEEDED' : 'INVALID_OTP',
-                ),
-            };
+            return null;
         }
         const stateError = accountStateError(account, purpose);
         if (stateError) {
             await invalidate();
-            return { error: stateError };
+            return null;
         }
         const actionToken = crypto.randomBytes(32).toString('base64url');
         const result = await transaction.emailVerificationChallenge.updateMany({
@@ -156,10 +152,14 @@ const verifyOtp = async (email, code, purpose) => {
                 actionTokenExpiresAt: addMinutes(now, config.email.actionTokenExpiresMinutes),
             },
         });
-        return result.count === 1 ? { actionToken } : { error: createAuthError('INVALID_OTP') };
+        return result.count === 1 ? actionToken : null;
+    }).catch((error) => {
+        if (error.errorCode === 'AUTH_VERIFICATION_CONFLICT') return null;
+        throw error;
     });
-    if (outcome.error) throw outcome.error;
-    return outcome.actionToken;
+    // Throw after the transaction commits invalidations and failed attempts.
+    if (!outcome) throw createAuthError('INVALID_OTP');
+    return outcome;
 };
 
 /**
@@ -206,6 +206,14 @@ const completeVerification = async (purpose, { actionToken, password, fullName, 
             });
             return { error: stateError };
         }
+        const activation = purpose === VERIFICATION_PURPOSE.ACCOUNT_ACTIVATION;
+        if (activation && account.managedByOwnerId) {
+            // Keep the grant usable if the managing owner is only temporarily inactive.
+            const [manager] = await transaction.$queryRaw`SELECT id FROM accounts
+                WHERE id = ${account.managedByOwnerId}::uuid AND role = 'farm_owner'
+                    AND status = 'active' FOR SHARE`;
+            if (!manager) throw ApiError.conflict(messages.ACCOUNT.OWNER_NOT_ACTIVE);
+        }
         const consumed = await transaction.emailVerificationChallenge.updateMany({
             where: {
                 id: challenge.id,
@@ -217,7 +225,6 @@ const completeVerification = async (purpose, { actionToken, password, fullName, 
             data: { consumedAt: now },
         });
         if (consumed.count !== 1) throw createAuthError('INVALID_ACTION_TOKEN');
-        const activation = purpose === VERIFICATION_PURPOSE.ACCOUNT_ACTIVATION;
         const updated = await transaction.account.updateMany({
             where: {
                 id: account.id,

@@ -520,26 +520,18 @@ const listWaterLogs = async (accountId, seasonId, query = {}, scope = 'ktv') => 
  * unchanged, and a concurrent or repeated void is reported as a conflict.
  */
 const voidWaterLog = async (accountId, seasonId, logId, voidReason) => {
-    // Only currently assigned technicians are authorized to void water observations.
-    const season = await resolveKtvScope(accountId, seasonId);
+    return prisma.$transaction(async (tx) => {
+        // Check season and assignment after waiting for harvest or reassignment to commit.
+        await tx.$queryRaw`SELECT id FROM aquaculture_seasons WHERE id = ${seasonId}::uuid FOR UPDATE`;
+        const season = await resolveKtvScope(accountId, seasonId, { client: tx });
+        const log = await tx.waterQualityLog.findFirst({ where: { id: logId, seasonId } });
+        if (!log) throw ApiError.notFound(messages.WATER_LOG.NOT_FOUND);
+        if (log.isVoided) throw ApiError.conflict(messages.WATER_LOG.ALREADY_VOIDED);
+        if (season.status !== SEASON_STATUS.ACTIVE) {
+            throw ApiError.conflict(messages.WATER_LOG.VOID_FORBIDDEN_STATE);
+        }
 
-    const log = await prisma.waterQualityLog.findFirst({
-        where: { id: logId, seasonId },
-    });
-    if (!log) {
-        throw ApiError.notFound(messages.WATER_LOG.NOT_FOUND);
-    }
-    if (log.isVoided) {
-        throw ApiError.conflict(messages.WATER_LOG.ALREADY_VOIDED);
-    }
-    // Voiding is restricted to active seasons; completed or cancelled seasons remain locked.
-    if (season.status !== SEASON_STATUS.ACTIVE) {
-        throw ApiError.conflict(messages.WATER_LOG.VOID_FORBIDDEN_STATE);
-    }
-
-    let updated;
-    try {
-        updated = await prisma.waterQualityLog.update({
+        const updated = await tx.waterQualityLog.update({
             where: { id: logId, seasonId, isVoided: false },
             data: {
                 isVoided: true,
@@ -548,16 +540,8 @@ const voidWaterLog = async (accountId, seasonId, logId, voidReason) => {
                 voidReason: voidReason.trim(),
             },
         });
-    } catch (error) {
-        if (error?.code === 'P2025') {
-            throw ApiError.conflict(messages.WATER_LOG.ALREADY_VOIDED);
-        }
-        throw error;
-    }
-
-    // No foreign keys reference water_quality_logs.
-    // Statistics (F4) exclude voided observations. Sent threshold alerts remain in history (BR-DATA-01).
-    return normalizeLog(updated, season.shrimpType);
+        return normalizeLog(updated, season.shrimpType);
+    });
 };
 
 

@@ -209,6 +209,8 @@ const validateManagingOwner = async (database, role, managedByOwnerId) => {
         return;
     }
 
+    await database.$queryRaw`SELECT id FROM accounts WHERE id = ${managedByOwnerId}::uuid FOR SHARE`;
+
     const owner = await database.account.findUnique({
         where: { id: managedByOwnerId },
         select: { id: true, role: true, status: true },
@@ -457,6 +459,8 @@ const validateDeactivationEligibility = async (database, account) => {
  */
 const updateAccountStatus = async (accountId, { status, reason }, adminId) =>
     prisma.$transaction(async (transaction) => {
+        // Assignment and activation take a shared lock on the account they depend on.
+        await transaction.$queryRaw`SELECT id FROM accounts WHERE id = ${accountId}::uuid FOR UPDATE`;
         const account = await transaction.account.findUnique({
             where: { id: accountId },
             select: { id: true, role: true, status: true },
