@@ -32,7 +32,7 @@ const applicationRuns = (item, stage) => {
         days.some((day, index) => index > 0 && day !== days[index - 1] + 1)
     )
         throw ApiError.badRequest(
-            messages.EXPERT_PROTOCOL_TEMPLATE.INVALID_DAILY_INCREMENT
+            messages.EXPERT_PROTOCOL_TEMPLATE.DAILY_INCREMENT_GAP
         );
     const runs = [];
     for (let index = 0; index < days.length; ) {

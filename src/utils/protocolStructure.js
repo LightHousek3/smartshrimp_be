@@ -148,13 +148,21 @@ const storedStructure = (stages) =>
     });
 
 /** Validate item bounds and fixed-feed increments without moving the original recurrence anchor. */
+/** Find the actual occurrence bounds while retaining the saved recurrence anchor. */
+const occurrenceBounds = (first, last, anchor, interval) => ({
+    firstOccurrence: first + (interval - ((first - anchor) % interval)) % interval,
+    lastOccurrence: last - ((last - anchor) % interval),
+});
+
 const itemWindow = (item, stage) => {
     const first = item.firstDayOffset ?? stage.startDayOffset;
     const last = item.lastDayOffset ?? stage.endDayOffset;
     const recurrence = item.recurrenceAnchorOffset ?? first;
     const doseAnchor = item.doseAnchorOffset ?? first;
+    const interval = item.repeatIntervalDays ?? 1;
     if (
-        ![first, last, recurrence, doseAnchor].every(Number.isSafeInteger) ||
+        ![first, last, recurrence, doseAnchor, interval].every(Number.isSafeInteger) ||
+        interval < 1 ||
         first < stage.startDayOffset ||
         last > stage.endDayOffset ||
         first > last ||
@@ -165,20 +173,26 @@ const itemWindow = (item, stage) => {
     ) {
         throw ApiError.badRequest(messages.PRODUCTION_PROTOCOL.APPLICATION_DAYS);
     }
+    const { firstOccurrence, lastOccurrence } = occurrenceBounds(first, last, recurrence, interval);
+    if (firstOccurrence > last) {
+        throw ApiError.badRequest(messages.PRODUCTION_PROTOCOL.APPLICATION_DAYS);
+    }
     const increment = new Prisma.Decimal(item.dailyDoseIncrement ?? 0);
-    const finalDose = new Prisma.Decimal(item.doseValue).plus(increment.times(last - doseAnchor));
     if (
         increment.lt(0) ||
-        finalDose.gt('9999999999') ||
         (increment.gt(0) &&
             (item.operationType !== 'FEEDING' ||
                 item.doseBasis !== 'FIXED_QUANTITY' ||
-                item.repeatIntervalDays !== 1 ||
+                interval !== 1 ||
                 !['G', 'KG'].includes(item.doseUnit)))
     ) {
-        throw ApiError.badRequest(messages.PRODUCTION_PROTOCOL.DAILY_INCREMENT);
+        throw ApiError.badRequest(messages.EXPERT_PROTOCOL_TEMPLATE.INVALID_DAILY_INCREMENT);
     }
-    return { first, last, recurrence, doseAnchor, increment };
+    const finalDose = new Prisma.Decimal(item.doseValue).plus(increment.times(lastOccurrence - doseAnchor));
+    if (finalDose.gt('9999999999')) {
+        throw ApiError.badRequest(messages.EXPERT_PROTOCOL_TEMPLATE.FINAL_DOSE_EXCEEDED);
+    }
+    return { first, last, recurrence, doseAnchor, increment, firstOccurrence, lastOccurrence };
 };
 
 /** One-based database DOC is shared by preview and materialization; rolling windows never reset anchors. */
@@ -367,6 +381,7 @@ module.exports = {
     assertItemMetadata,
     assertStructure,
     storedStructure,
+    occurrenceBounds,
     itemWindow,
     occursOn,
     doseAtDay,

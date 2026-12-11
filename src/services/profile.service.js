@@ -176,7 +176,7 @@ const updateProfile = async (accountId, profileData) =>
  * Password replacement, revocation of all refresh tokens and current-device token issuance
  * must commit together; the password hash is removed from the returned account.
  */
-const changePassword = async (accountId, currentPassword, newPassword, deviceId) => {
+const changePassword = async (accountId, currentPassword, newPassword, session) => {
     const account = await prisma.account.findFirst({
         where: eligibleProfileWhere(accountId),
         select: CHANGE_PASSWORD_SELECT,
@@ -197,24 +197,28 @@ const changePassword = async (accountId, currentPassword, newPassword, deviceId)
     }
 
     const passwordHash = await bcrypt.hash(newPassword, PASSWORD_HASH_ROUNDS);
-    const changedAt = new Date();
     const publicAccount = { ...account };
     delete publicAccount.passwordHash;
 
     const tokens = await prisma.$transaction(async (transaction) => {
-        await transaction.account.update({
+        const changed = await transaction.account.updateMany({
             where: {
-                id: accountId,
+                ...eligibleProfileWhere(accountId),
+                passwordHash: account.passwordHash,
             },
             data: { passwordHash },
         });
+        if (changed.count !== 1) throw ApiError.conflict(messages.PROFILE.UPDATE_CONFLICT);
 
-        await transaction.refreshToken.updateMany({
-            where: { accountId, revokedAt: null },
-            data: { revokedAt: changedAt },
+        const now = new Date();
+        const [current] = await transaction.refreshToken.updateManyAndReturn({
+            where: { id: session.id, accountId, revokedAt: null, expiresAt: { gt: now } },
+            data: { revokedAt: now },
+            select: { pushToken: true, pushPlatform: true, pushTokenUpdatedAt: true },
         });
-
-        return tokenService.generateAuthTokens(publicAccount, deviceId, transaction);
+        if (!current) throw ApiError.unauthorized(messages.AUTH.UNAUTHORIZED);
+        await tokenService.revokeAllAccountTokens(accountId, transaction);
+        return tokenService.generateAuthTokens(publicAccount, session.deviceId, transaction, current);
     });
 
     return { account: publicAccount, tokens };

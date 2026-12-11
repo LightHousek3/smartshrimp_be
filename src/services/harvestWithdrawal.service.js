@@ -13,15 +13,14 @@ const withdrawalError = (message, errorCode) => {
 };
 
 /**
- * S08 uses immutable execution snapshots, including fractional 24-hour days.
- * The caller holds the season lock shared with S07. Later corrections can only
- * extend protection; cancelled schedules never erase a recorded use.
+ * Evaluate actual uses through the selected harvest time. Current declarations may extend
+ * the recorded withdrawal period, even after the product is taken out of use.
  * A zero-day withdrawal does not set a harvest cutoff.
  */
 const readWithdrawal = async (tx, seasonId, at) => {
     if (!HARVEST_POLICY.withdrawalEnabled)
         return { verified: false, unknown: true, warning: M.WITHDRAWAL_UNVERIFIED_WARNING };
-    const [state] = await tx.$queryRaw(Prisma.sql`SELECT
+    const [state] = await tx.$queryRaw(Prisma.sql`WITH withdrawal AS (SELECT
         coalesce(bool_or((e.withdrawal_days_snapshot IS NULL OR c.withdrawal_days IS NULL) AND
             (p.category = 'medicine' OR c.regulatory_type = 'medicine' OR s.operation_type = 'medicine')), false) AS unknown,
         max(e.executed_at + GREATEST(e.withdrawal_days_snapshot, c.withdrawal_days) * INTERVAL '24 hours')
@@ -29,12 +28,13 @@ const readWithdrawal = async (tx, seasonId, at) => {
         FROM operation_executions e JOIN operation_schedules s ON s.id = e.schedule_id
         LEFT JOIN products p ON p.id = coalesce(e.actual_product_id, s.product_id)
         LEFT JOIN product_compliance c ON c.product_id = p.id
-        WHERE s.season_id = ${seasonId}::uuid`);
+        WHERE s.season_id = ${seasonId}::uuid AND e.executed_at <= ${at}::timestamptz
+    ) SELECT *, coalesce(${at}::timestamptz < "latestEndAt", false) AS blocked FROM withdrawal`);
     return {
         verified: true,
         unknown: !state || state.unknown,
         latestEndAt: state?.latestEndAt ?? null,
-        blocked: Boolean(state?.latestEndAt && at < state.latestEndAt),
+        blocked: state?.blocked ?? false,
     };
 };
 
@@ -50,8 +50,7 @@ const checkHarvest = async (tx, seasonId, harvestedAt) => {
 };
 
 /**
- * S07 reads the actual substituted product under its row lock, before stock
- * writes. Raw SQL keeps the compliance read and product row lock together.
+ * Read the executed product under its row lock before issuing stock.
  */
 const prepareExecution = async (
     tx,

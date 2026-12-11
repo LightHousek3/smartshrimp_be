@@ -7,7 +7,9 @@ const authTransaction = async (work) => {
         try {
             return await prisma.$transaction(work, { isolationLevel: 'Serializable' });
         } catch (error) {
-            if (!['P2034', 'P2002'].includes(error.code)) throw error;
+            const retryable = ['P2034', 'P2002'].includes(error.code) ||
+                (error.code === 'P2010' && ['40001', '40P01'].includes(error.meta?.code));
+            if (!retryable) throw error;
             if (attempt === 2) throw createAuthError('VERIFICATION_CONFLICT', 409);
         }
     }

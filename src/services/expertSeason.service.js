@@ -1,6 +1,7 @@
 const { Prisma } = require('@prisma/client');
 const prisma = require('../config/prisma');
 const { readProfessionalHistory } = require('./harvest.service');
+const { availableAt } = require('./seasonPopulation.service');
 const { isWeightSample, selectBiomass } = require('../utils/biomassSource');
 const { ApiError } = require('../utils');
 const {
@@ -268,24 +269,27 @@ const normalizeGrowth = (season, logs, latestHarvest) => {
 };
 
 /** Estimates keep independent source times; never combine old weight with a new remaining count. */
-const normalizeStock = (season, logs, harvests, latestHarvest, now) => {
+const readStock = async (tx, season, logs, harvests, latestHarvest, now) => {
     const final = harvests.find((event) => event.harvest_type === 'final');
     const afterHarvest = (log) => !latestHarvest || log.recordedAt > latestHarvest.harvested_at;
     const populationLog = logs.findLast(
         (log) => log.estimatedPopulation != null && afterHarvest(log),
     );
+    const available = latestHarvest?.harvest_type === 'partial'
+        ? await availableAt(tx, season, populationLog?.recordedAt ?? latestHarvest.harvested_at)
+        : null;
     const biomassLog = final ? null : selectBiomass(logs, now, now, Infinity, latestHarvest?.harvested_at);
     const population = final
         ? { count: 0, recordedAt: final.harvested_at.toISOString(), source: 'HARVEST' }
         : populationLog
           ? {
-                count: toNumber(populationLog.estimatedPopulation),
+                count: toNumber(available ?? populationLog.estimatedPopulation),
                 recordedAt: populationLog.recordedAt.toISOString(),
                 source: 'HEALTH_LOG',
             }
           : latestHarvest?.estimated_remaining_count != null
             ? {
-                  count: toNumber(latestHarvest.estimated_remaining_count),
+                  count: toNumber(available ?? latestHarvest.estimated_remaining_count),
                   recordedAt: latestHarvest.harvested_at.toISOString(),
                   source: 'HARVEST',
               }
@@ -489,7 +493,7 @@ const getAssignedSeasonMetrics = (accountId, seasonId, now = new Date()) =>
             const latestHarvest =
                 harvests.find((event) => event.harvest_type === 'final') ?? harvests.at(-1);
             result.growth = normalizeGrowth(season, logs, latestHarvest);
-            result.stock = normalizeStock(season, logs, harvests, latestHarvest, now);
+            result.stock = await readStock(tx, season, logs, harvests, latestHarvest, now);
             result.health = normalizeHealth(season, logs, now);
             result.harvest = normalizeHarvest(season, harvests);
             result.feed = {

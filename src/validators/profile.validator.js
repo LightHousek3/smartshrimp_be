@@ -31,7 +31,7 @@ const changePassword = {
     body: Joi.object().keys({
         currentPassword: passwordField({ minimumLength: 1 }),
         newPassword: passwordField(),
-        deviceId: Joi.string().uuid({ version: 'uuidv4' }).required(),
+        deviceId: Joi.string().uuid({ version: 'uuidv4' }).lowercase().label('Mã thiết bị').required(),
     }),
 };
 

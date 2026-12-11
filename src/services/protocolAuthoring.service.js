@@ -717,14 +717,13 @@ const createWorkflow = ({ protocolType = 'PRODUCTION', diseaseCaseId = null } = 
                 dueAtMinutes > 2147483647
             )
                 throw ApiError.badRequest(messages.PRODUCTION_PROTOCOL.DUE_WINDOW_INVALID);
-            let first = window.first + 1;
-            let last = window.last + 1;
+            const { firstOccurrence, lastOccurrence, doseAnchor, increment } = window;
+            let first = firstOccurrence + 1;
             if (treatment && season.treatmentStartAt && season.stockingDate) {
                 const start = new Date(season.treatmentStartAt);
-                first = cultureDay(season.stockingDate, start) + window.first;
-                last = first + window.last - window.first;
+                first = cultureDay(season.stockingDate, start) + firstOccurrence;
                 if (
-                    window.first === 0 &&
+                    firstOccurrence === 0 &&
                     meal.plannedTime &&
                     plannedTime(meal.plannedTime).toISOString().slice(11, 23) <
                         new Date(start.getTime() + 7 * 3600000).toISOString().slice(11, 23)
@@ -737,15 +736,11 @@ const createWorkflow = ({ protocolType = 'PRODUCTION', diseaseCaseId = null } = 
             ) {
                 throw ApiError.badRequest(messages.TREATMENT_PROTOCOL.START_REQUIRED);
             }
-            const firstDose = new Prisma.Decimal(entry.doseValue).plus(
-                new Prisma.Decimal(entry.dailyDoseIncrement ?? 0).mul(
-                    window.first - (entry.doseAnchorOffset ?? window.first),
-                ),
-            );
+            const firstDose = new Prisma.Decimal(entry.doseValue).plus(increment.mul(firstOccurrence - doseAnchor));
             assertTemplateDose(
                 {
                     ...entry,
-                    endDay: last,
+                    endDay: first + lastOccurrence - firstOccurrence,
                     doseValue: Number(firstDose),
                     dailyDoseIncrement: Number(entry.dailyDoseIncrement ?? 0),
                 },
@@ -803,9 +798,25 @@ const createWorkflow = ({ protocolType = 'PRODUCTION', diseaseCaseId = null } = 
             checkId(stage.id, existingStages);
             for (const meal of stage.meals) {
                 checkId(meal.id, existingMeals);
+                const doseRanges = new Map();
                 for (const entry of meal.items) {
                     checkId(entry.id, oldItems);
                     const window = structure.itemWindow(entry, stage);
+                    if (window.increment.gt(0)) {
+                        const proposal = entry.recommendedProductDetails?.proposed;
+                        const proposalIdentity = [proposal?.name, proposal?.manufacturer?.name]
+                            .map((name) => typeof name === 'string' ? name.trim().toLowerCase() : null);
+                        const key = JSON.stringify([
+                            entry.productId ?? [entry.recommendedManufacturerId ?? proposal?.manufacturerId, ...proposalIdentity],
+                            entry.doseUnit,
+                            new Prisma.Decimal(entry.doseValue).toString(),
+                            window.increment.toString(),
+                            window.doseAnchor,
+                        ]);
+                        const ranges = doseRanges.get(key) ?? [];
+                        ranges.push(window);
+                        doseRanges.set(key, ranges);
+                    }
                     if (entry.productId) {
                         const previous = oldItems.get(entry.id);
                         // Accepted proposals keep their canonical, server-owned declaration and
@@ -906,6 +917,13 @@ const createWorkflow = ({ protocolType = 'PRODUCTION', diseaseCaseId = null } = 
                         throw ApiError.badRequest(messages.PRODUCTION_PROTOCOL.UNIT);
                     }
                 }
+                // Older editors could submit a single ramp as multiple disjoint intervals.
+                for (const ranges of doseRanges.values()) {
+                    ranges.sort((a, b) => a.first - b.first);
+                    if (ranges.some((range, index) => index > 0 && range.first !== ranges[index - 1].last + 1)) {
+                        throw ApiError.badRequest(messages.EXPERT_PROTOCOL_TEMPLATE.DAILY_INCREMENT_GAP);
+                    }
+                }
             }
         }
         await validateProposedManufacturers(tx, season.pond.farm.ownerId, proposedManufacturers);
@@ -975,7 +993,8 @@ const createWorkflow = ({ protocolType = 'PRODUCTION', diseaseCaseId = null } = 
                         ...fields,
                         dueAtMinutes:
                             fields.dueAtMinutes ?? PRODUCTION_PROTOCOL_LIMITS.defaultDueAtMinutes,
-                        startDayOffset: window.first + 1,
+                        // The stored lower bound must be an actual occurrence for the DOC constraint.
+                        startDayOffset: window.firstOccurrence + 1,
                         endDayOffset: window.last + 1,
                         mealNumber: meal.mealNumber,
                         plannedTime: plannedTime(meal.plannedTime),

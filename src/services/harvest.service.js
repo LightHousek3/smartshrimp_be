@@ -341,6 +341,9 @@ const create = async (ownerId, seasonId, body, key) => {
                             input.estimatedRemainingCount ?? savedInput.estimatedRemainingCount,
                         // A later confirmation can fill a price omitted from the original request.
                         pricePerKg: input.pricePerKg ?? savedInput.pricePerKg,
+                        // Older partials may carry a manual population correction.
+                        varianceReason: input.harvestType === 'PARTIAL' && savedInput.varianceReason === null
+                            ? null : input.varianceReason,
                     };
                     if (JSON.stringify(savedInput) !== JSON.stringify(replayInput))
                         throw ApiError.conflict(M.KEY_CONFLICT);
@@ -370,7 +373,12 @@ const create = async (ownerId, seasonId, body, key) => {
                 // Compare MAX time in PostgreSQL to preserve TIMESTAMPTZ microseconds.
                 const [history] = await tx.$queryRaw(Prisma.sql`SELECT
                 ${populationAvailable(season, harvestedAt)} AS remaining,
-                coalesce(${harvestedAt}::timestamptz <= max(harvested_at), false) AS not_after_latest
+                coalesce(${harvestedAt}::timestamptz <= max(harvested_at), false) AS not_after_latest,
+                ${input.harvestType === 'FINAL'} AND EXISTS (
+                    SELECT 1 FROM operation_executions e
+                    JOIN operation_schedules s ON s.id = e.schedule_id
+                    WHERE s.season_id = ${seasonId}::uuid AND e.executed_at > ${harvestedAt}::timestamptz
+                ) AS has_later_use
                 FROM harvest_events WHERE season_id = ${seasonId}::uuid`);
                 // Stocking and completion use calendar dates in Vietnam (UTC+7).
                 const vietnamDay = new Date(harvestedAt.getTime() + 7 * 3600000)
@@ -387,6 +395,9 @@ const create = async (ownerId, seasonId, body, key) => {
                         vietnamDay < season.stockingDate.toISOString().slice(0, 10))
                 ) {
                     throw ApiError.badRequest(M.INVALID_TIME);
+                }
+                if (history.has_later_use) {
+                    throw validationError(M.FINAL_BEFORE_MATERIAL_USE, HARVEST_ERROR_CODE.FINAL_BEFORE_MATERIAL_USE);
                 }
                 // Preserve legacy replay without allowing new writes beyond VARCHAR(500).
                 if (input.note?.length > HARVEST_LIMITS.noteMaxLength) {
@@ -453,6 +464,8 @@ const create = async (ownerId, seasonId, body, key) => {
                         );
                     }
                     input.estimatedRemainingCount = remaining.toString();
+                    // Only legacy partials can carry a manual remainder adjustment.
+                    input.varianceReason = null;
                 }
                 const biomassWarning = await biomassDeviationWarning(tx, seasonId, input);
                 // Decimal arithmetic avoids binary floating-point drift in revenue and size calculations.
